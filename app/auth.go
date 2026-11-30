@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -137,9 +138,11 @@ func Authenticate(ctx context.Context, inst SSOInstance, background bool) (*SSOT
 	}.Encode()
 
 	log.Printf("Opening browser for authorization (redirect_uri=%s)", redirectURI)
-	if cleanup := openBrowser(authURL, background); cleanup != nil {
-		defer cleanup()
+	cleanup, err := openBrowser(authURL, background)
+	if err != nil {
+		return nil, fmt.Errorf("open browser: %w", err)
 	}
+	defer cleanup()
 
 	waitTimeout := interactiveWaitTimeout
 	if background {
@@ -313,123 +316,84 @@ func isNetworkError(err error) bool {
 	return false
 }
 
-// openBrowser opens rawURL and, if it launched a process that needs to be
-// torn down afterward (e.g. a disposable headless Chrome instance), returns
-// a cleanup func — nil if there's nothing to clean up. A background open
-// only ever tries the headless, cookie-only method: if that isn't available
-// or fails, it does nothing further, so an automatic renewal attempt can
-// never show a real, visible browser window — only a manual Login click can.
-func openBrowser(rawURL string, background bool) func() {
-	if background {
-		return openHeadlessCookieProfile(rawURL)
+// openBrowser opens rawURL in Chrome on the app's own profile — headless for
+// a background renewal, in a visible window for a manual Login — and returns
+// a cleanup func that closes that Chrome again.
+func openBrowser(rawURL string, background bool) (func(), error) {
+	if background && skipHeadlessOnce.Swap(false) {
+		return nil, errors.New("headless Chrome skipped by the Token > Remove test option")
 	}
-	exec.Command("open", rawURL).Start()
-	return nil
+	return openAppChrome(rawURL, background)
 }
 
-// skipHeadlessOnce forces the next openHeadlessCookieProfile call to decline,
+// skipHeadlessOnce forces the next background openBrowser call to decline,
 // so a test can exercise the give-up path when headless isn't available. It
 // is consumed (reset to false) by that one call.
 var skipHeadlessOnce atomic.Bool
 
-// openHeadlessCookieProfile launches a fully headless Chrome against an
-// isolated, disposable copy of the selected profile's cookies, so the
-// silent authorization redirect can complete without ever creating a
-// visible window. Returns a cleanup func if launched, or nil if it couldn't
-// be attempted (no Chrome, no profile, copy failed).
-func openHeadlessCookieProfile(rawURL string) func() {
-	if skipHeadlessOnce.Swap(false) {
-		return nil
-	}
+// appChromeDir is the Chrome user data directory the app signs in with, kept
+// separate from the user's own Chrome so it can run at the same time.
+func appChromeDir() string {
+	return filepath.Join(homeDir(), "Library", "Application Support", BundleID, "chrome")
+}
+
+// openAppChrome launches Chrome on appChromeDir at rawURL, stopping any
+// Chrome still using that directory first, since only one can at a time.
+func openAppChrome(rawURL string, headless bool) (func(), error) {
 	chromeBin := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 	if _, err := os.Stat(chromeBin); err != nil {
-		return nil
+		return nil, fmt.Errorf("find Google Chrome: %w", err)
 	}
-	profileDir, err := selectedChromeProfileDir()
-	if err != nil {
-		return nil
+	dir := appChromeDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create app Chrome profile: %w", err)
 	}
-	srcCookies := filepath.Join(chromeUserDataDir(), profileDir, "Cookies")
-	if _, err := os.Stat(srcCookies); err != nil {
-		return nil
+	stopChrome(dir)
+	if err := exec.Command("open", chromeOpenArgs(dir, rawURL, headless)...).Run(); err != nil {
+		return nil, fmt.Errorf("launch Chrome: %w", err)
 	}
+	log.Printf("Chrome launched on the app profile (headless=%t)", headless)
+	return func() { stopChrome(dir) }, nil
+}
 
-	tmpProfile, err := os.MkdirTemp("", ExecName+"-chrome-")
-	if err != nil {
-		return nil
-	}
-	cleanupDir := func() { os.RemoveAll(tmpProfile) }
-
-	defaultDir := filepath.Join(tmpProfile, "Default")
-	if err := os.MkdirAll(defaultDir, 0o700); err != nil {
-		cleanupDir()
-		return nil
-	}
-	dstCookies := filepath.Join(defaultDir, "Cookies")
-	backup := exec.Command("sqlite3", srcCookies, fmt.Sprintf(".backup '%s'", dstCookies))
-	if out, err := backup.CombinedOutput(); err != nil {
-		log.Printf("headless cookie profile: sqlite3 backup failed: %v: %s", err, out)
-		cleanupDir()
-		return nil
-	}
-
-	// Strip Google's own session cookies from the copy. Chrome performs
-	// background GAIA account-consistency checks on startup using whatever
-	// Google session cookies a profile holds, independent of what URL is
-	// navigated to. Carrying a copy of them into a second, simultaneously
-	// running Chrome process makes Google's backend see the same session
-	// used from two places at once, which it treats as session theft and
-	// revokes — signing the real browser out of Gmail. These cookies are
-	// never needed for the AWS/Entra SSO flow.
-	filterOut := exec.Command("sqlite3", dstCookies, `DELETE FROM cookies WHERE `+
-		`host_key LIKE '%google.com' OR host_key LIKE '%gmail.com' OR `+
-		`host_key LIKE '%youtube.com' OR host_key LIKE '%googleusercontent.com' OR `+
-		`host_key LIKE '%gstatic.com' OR host_key LIKE '%googleapis.com' OR `+
-		`host_key LIKE '%googlevideo.com' OR host_key LIKE '%doubleclick.net';`)
-	if out, err := filterOut.CombinedOutput(); err != nil {
-		log.Printf("headless cookie profile: filtering Google cookies failed: %v: %s", err, out)
-		cleanupDir()
-		return nil
-	}
-
+// chromeOpenArgs returns the "open" arguments that launch Chrome on
+// userDataDir at rawURL.
+func chromeOpenArgs(userDataDir, rawURL string, headless bool) []string {
 	// Launch via "open -a" (Launch Services) rather than exec'ing Chrome's
 	// binary directly — a direct exec trips macOS's App Management privacy
 	// prompt ("prevented from modifying apps"), since it looks like this
 	// process is controlling Chrome's execution rather than a normal,
 	// user-facing app launch. -n forces a new process even though Chrome
 	// (with a different profile) is already running.
-	openArgs := []string{
-		"-a", "Google Chrome",
-		"-n",
-		"--args",
-		"--headless=new",
-		"--user-data-dir=" + tmpProfile,
+	args := []string{"-a", "Google Chrome", "-n", "--args"}
+	if headless {
+		args = append(args, "--headless=new")
+	}
+	return append(args,
+		"--user-data-dir="+userDataDir,
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-extensions",
 		rawURL,
-	}
-	if err := exec.Command("open", openArgs...).Run(); err != nil {
-		log.Printf("headless cookie profile: launch failed: %v", err)
-		cleanupDir()
-		return nil
-	}
-	log.Printf("headless cookie profile: launched against profile %q", chromeProfileLabel(profileDir))
-
-	return func() { removeChromeProfile(tmpProfile) }
+	)
 }
 
-// removeChromeProfile stops the headless Chrome using userDataDir and deletes
-// the directory.
-func removeChromeProfile(userDataDir string) {
+// stopChrome stops the Chrome using userDataDir and waits for it to exit.
+func stopChrome(userDataDir string) {
 	// The real Chrome process isn't a child of ours (open -a launched
-	// it via Launch Services), so it's found by its unique, disposable
-	// --user-data-dir rather than a held *os.Process.
+	// it via Launch Services), so it's found by its --user-data-dir
+	// rather than a held *os.Process.
 	_ = exec.Command("pkill", "-f", userDataDir).Run()
 	if !waitForExit(userDataDir, chromeExitTimeout) {
 		_ = exec.Command("pkill", "-KILL", "-f", userDataDir).Run()
 		waitForExit(userDataDir, chromeExitTimeout)
 	}
+}
+
+// removeChromeProfile stops the Chrome using userDataDir and deletes the
+// directory.
+func removeChromeProfile(userDataDir string) {
+	stopChrome(userDataDir)
 	os.RemoveAll(userDataDir)
 }
 
@@ -448,8 +412,8 @@ func waitForExit(pattern string, timeout time.Duration) bool {
 	}
 }
 
-// removeStaleChromeProfiles deletes headless Chrome profiles left behind by
-// earlier runs.
+// removeStaleChromeProfiles deletes the temporary cookie-copy profiles that
+// earlier versions of the app left behind.
 func removeStaleChromeProfiles() {
 	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), ExecName+"-chrome-*"))
 	for _, dir := range dirs {

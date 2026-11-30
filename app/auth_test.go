@@ -70,6 +70,34 @@ func TestRemoveChromeProfile_WaitsForChromeToExit(t *testing.T) {
 	require.True(t, os.IsNotExist(err))
 }
 
+func TestOpenBrowser_BackgroundFailsWhenHeadlessSkipped(t *testing.T) {
+	skipHeadlessOnce.Store(true)
+
+	cleanup, err := openBrowser("https://example.com", true)
+
+	require.Error(t, err)
+	require.Nil(t, cleanup)
+}
+
+func TestChromeOpenArgs_HeadlessUsesGivenProfile(t *testing.T) {
+	args := chromeOpenArgs("/tmp/profile", "https://example.com", true)
+
+	require.Subset(t, args, []string{"--headless=new", "--user-data-dir=/tmp/profile", "https://example.com"})
+}
+
+func TestChromeOpenArgs_WindowedIsNotHeadless(t *testing.T) {
+	args := chromeOpenArgs("/tmp/profile", "https://example.com", false)
+
+	require.NotContains(t, args, "--headless=new")
+}
+
+func TestAppChromeDir_IsUnderAppSupport(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	require.Equal(t, filepath.Join(home, "Library", "Application Support", BundleID, "chrome"), appChromeDir())
+}
+
 func TestRemoveStaleChromeProfiles(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	stale := filepath.Join(os.TempDir(), ExecName+"-chrome-123")

@@ -6,6 +6,7 @@ Session Keeper is a macOS menu-bar app that keeps an AWS IAM Identity Center (SS
 
 - macOS on Apple Silicon (arm64)
 - An SSO instance configured in `~/.aws/config` (`sso_start_url` + `sso_region`)
+- Google Chrome in `/Applications`
 
 ## Install
 
@@ -14,25 +15,24 @@ Session Keeper is a macOS menu-bar app that keeps an AWS IAM Identity Center (SS
    ```
    xattr -dr com.apple.quarantine "/Applications/Session Keeper.app"
    ```
-3. Open it. It runs as a menu-bar icon (no Dock icon). Logs go to `~/Library/Logs/session-keeper.log`. If you have no signed-in session yet, the icon shows 🚫 — click **Login** once to sign in.
+3. Open it. It runs as a menu-bar icon (no Dock icon). Logs go to `~/Library/Logs/session-keeper.log`. If you have no signed-in session yet, the icon shows 🚫 — click **Login** once and sign in in the Chrome window it opens.
 4. To have it open automatically at login, enable **Start at Login** from its menu.
 
-To remove it: disable **Start at Login**, then drag `Session Keeper.app` to the Trash.
+To remove it: disable **Start at Login**, drag `Session Keeper.app` to the Trash, and delete `~/Library/Application Support/com.darinpp.session-keeper`, which holds the app's Chrome profile.
 
 ## Usage
 
 The menu-bar icon is a moon phase showing how much of the current token's lifetime is left (🌕 fresh → 🌑 about to expire), 🚫 for no session/error, 📡 for offline/retrying. Click it for:
 
-- **Login** — re-authenticate now (opens the browser, replacing any renewal already in progress)
+- **Login** — re-authenticate now in a Chrome window on the app's own profile, replacing any renewal already in progress; the window closes once you're signed in
 - **Token** — test helpers: **Refresh** (expire the access token, keep the refresh token), **Federation** (expire and invalidate the refresh token, forcing a fresh sign-in), **Remove** (same as Federation, but skips the silent browser method to test the fallback)
-- **Chrome Profile** — choose which Chrome profile silent renewal copies cookies from; defaults to whichever profile Chrome itself would open
 - **Start at Login** — open automatically when you log in
 - **Open Log** — open the log file
 - **Quit**
 
 ## Silent renewal
 
-When a session needs to re-authenticate automatically, the app launches a disposable, headless copy of Chrome using an isolated copy of the chosen profile's cookies — nothing ever becomes visible, and the copy is deleted immediately after. An automatic attempt waits until the network is reachable. This requires Google Chrome and `sqlite3` (bundled with macOS) to be installed. If it's ever unavailable or fails, the app tries once more the next time the screens wake (e.g. when you open the lid) and otherwise waits for a manual **Login** click.
+The app keeps its own Chrome profile in `~/Library/Application Support/com.darinpp.session-keeper/chrome`, separate from your everyday Chrome, so both can run at once. **Login** signs in to the identity provider in a Chrome window on that profile. When a session later needs to re-authenticate automatically, the app runs headless Chrome on the same profile, so the identity provider's session completes the sign-in without anything becoming visible, and Chrome is closed again afterwards. An automatic attempt waits until the network is reachable. If Chrome can't be launched, the attempt fails immediately and the log says why. If the identity provider wants you to sign in again (e.g. MFA or a passkey), the attempt times out after 90 seconds; the app tries once more the next time the screens wake (e.g. when you open the lid) and otherwise waits for a manual **Login** click.
 
 ## Security Q&A
 
@@ -45,20 +45,17 @@ It uses the `authorization_code` grant with PKCE (S256) and a random `state` tha
 **Where are tokens stored?**
 In `~/.aws/sso/cache/`, the same place and format the AWS CLI uses, so no new secret store is introduced. Files are written atomically with mode `0600` in a `0700` directory, and permissions are restricted before any token data is written. Tokens are never logged.
 
-**Does the app decrypt Chrome cookies?**
-No. It only runs `sqlite3 .backup` to copy the `Cookies` database and a `DELETE` to strip Google's cookies from the copy; it never reads the Keychain. Decryption happens inside the headless Chrome, using Chrome's own "Chrome Safe Storage" key exactly as a normal Chrome launch does.
+**Does the app read my Chrome profile or cookies?**
+No. It never touches your everyday Chrome profile. It only starts Chrome on its own profile directory (mode `0700`), and Chrome itself encrypts that profile's cookies with its Keychain key. The app never reads the cookies or the Keychain.
 
-**Does copying the cookies grant access that wasn't already there?**
-No. Chrome's profile directory isn't protected by macOS privacy controls (TCC), so any process running as your user can already read it. The app gains nothing beyond what your user account already has.
+**What does the app's Chrome profile hold?**
+Only what you sign in to in the **Login** window, normally just the identity provider session. Deleting `~/Library/Application Support/com.darinpp.session-keeper/chrome` signs the app out; the next **Login** starts a fresh profile.
 
-**What if a copy is left behind, e.g. after a crash?**
-It sits in your per-user `$TMPDIR` in a `0700` directory, still encrypted with the same key, and readable only by the same processes that can read the original profile. The one difference is that its session cookies aren't cleared if you sign out in your real Chrome. The app doesn't sweep orphaned copies, so remove any `$TMPDIR/session-keeper-chrome-*` directory by hand.
-
-**Why are Google cookies removed from the copy?**
-Chrome runs background Google account-consistency checks using whatever Google cookies a profile holds. Seeing the same Google session in two Chrome processes at once makes Google revoke it, signing the real browser out. Those cookies aren't needed for the SSO flow.
+**What about the cookie copies earlier versions made?**
+Earlier versions copied your Chrome cookies into `$TMPDIR/session-keeper-chrome-*`. The app deletes any such copies at startup.
 
 **Does silent renewal get around the identity provider's policies?**
-No. The same sign-in completes without interaction in your normal browser whenever the IdP session is still valid; the headless path only avoids showing a tab. If the IdP requires interactive sign-in or MFA, the headless attempt times out after 20 seconds and the app waits for a manual **Login**. Refresh tokens are bounded by the session duration configured in IAM Identity Center.
+No. The same sign-in completes without interaction in a visible browser whenever the IdP session is still valid; the headless path only avoids showing a window. If the IdP requires interactive sign-in or MFA, the headless attempt times out after 90 seconds and the app waits for a manual **Login**. Refresh tokens are bounded by the session duration configured in IAM Identity Center.
 
 **Could a crafted `sso_region` redirect the sign-in elsewhere?**
 No. The AWS SDK rejects an invalid region ("invalid input region") while registering the client, before any browser is opened.

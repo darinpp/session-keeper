@@ -69,7 +69,6 @@ func onReady() {
 		"Expire token and invalidate refresh token; re-authenticates via the identity provider")
 	mTokenRemove := mTokenMenu.AddSubMenuItem("Remove",
 		"Expire token and invalidate refresh token")
-	addChromeProfileMenu(mSession)
 	mStartAtLogin := mSession.AddSubMenuItemCheckbox("Start at Login",
 		"Open automatically when you log in", LoginItemEnabled())
 	mOpenLog := mSession.AddSubMenuItem("Open Log", "Open the log file")
@@ -237,48 +236,4 @@ func handleQuit(mQuit *systray.MenuItem) {
 		<-mQuit.ClickedCh
 		systray.Quit()
 	}()
-}
-
-// addChromeProfileMenu adds a submenu letting the user override which Chrome
-// profile the silent, headless renewal path copies cookies from — useful
-// when the auto-detected last-used profile isn't the one signed in to Entra.
-func addChromeProfileMenu(parent *systray.MenuItem) {
-	profiles, err := ListChromeProfiles()
-	if err != nil || len(profiles) == 0 {
-		return
-	}
-	override := LoadSettings().ChromeProfile
-
-	autoLabel := "Auto"
-	if defaultDir, err := defaultChromeProfileDir(); err == nil {
-		for _, p := range profiles {
-			if p.Dir == defaultDir {
-				autoLabel = fmt.Sprintf("Auto (%s)", p.Label)
-				break
-			}
-		}
-	}
-
-	mProfile := parent.AddSubMenuItem("Chrome Profile", "Choose which Chrome profile to use for silent renewal")
-	items := make(map[string]*systray.MenuItem, len(profiles)+1)
-	items[""] = mProfile.AddSubMenuItemCheckbox(autoLabel,
-		"Use whichever profile Chrome itself would open", override == "")
-	for _, p := range profiles {
-		item := mProfile.AddSubMenuItemCheckbox(p.Label, p.Dir, p.Dir == override)
-		items[p.Dir] = item
-	}
-	for dir, item := range items {
-		go func() {
-			for range item.ClickedCh {
-				_ = SaveSettings(Settings{ChromeProfile: dir})
-				for d, it := range items {
-					if d == dir {
-						it.Check()
-					} else {
-						it.Uncheck()
-					}
-				}
-			}
-		}()
-	}
 }
