@@ -49,13 +49,29 @@ func TestWithWallClockTimeout_CancelledByParent(t *testing.T) {
 }
 
 // startFakeChrome runs a process whose command line contains dir and that, like
-// Chrome, recreates dir and writes into it shortly after receiving SIGTERM.
+// Chrome, recreates dir and writes into it shortly after receiving SIGINT.
 func startFakeChrome(t *testing.T, dir string) {
-	script := `trap 'sleep 0.3; mkdir -p "$0"; touch "$0/Variations"; exit 0' TERM; while :; do sleep 0.1; done`
+	script := `trap 'sleep 0.3; mkdir -p "$0"; touch "$0/Variations"; exit 0' INT; while :; do sleep 0.1; done`
 	cmd := exec.Command("sh", "-c", script, dir)
 	require.NoError(t, cmd.Start())
 	go func() { _ = cmd.Wait() }()
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
+}
+
+func TestStopChrome_QuitsWithInterrupt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ExecName+"-chrome-test")
+	marker := filepath.Join(t.TempDir(), "got-interrupt")
+	script := `trap 'touch "$1"; exit 0' INT; trap 'exit 0' TERM; while :; do sleep 0.1; done`
+	cmd := exec.Command("sh", "-c", script, dir, marker)
+	require.NoError(t, cmd.Start())
+	go func() { _ = cmd.Wait() }()
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	time.Sleep(200 * time.Millisecond)
+
+	stopChrome(dir)
+
+	_, err := os.Stat(marker)
+	require.NoError(t, err)
 }
 
 func TestRemoveChromeProfile_WaitsForChromeToExit(t *testing.T) {

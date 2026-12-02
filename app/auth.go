@@ -395,12 +395,13 @@ func chromeOpenArgs(userDataDir, rawURL string, headless bool) []string {
 	)
 }
 
-// stopChrome stops the Chrome using userDataDir and waits for it to exit.
+// stopChrome quits the Chrome using userDataDir with SIGINT and kills it if
+// it doesn't exit in time.
 func stopChrome(userDataDir string) {
 	// The real Chrome process isn't a child of ours (open -a launched
 	// it via Launch Services), so it's found by its --user-data-dir
 	// rather than a held *os.Process.
-	_ = exec.Command("pkill", "-f", userDataDir).Run()
+	_ = exec.Command("pkill", "-INT", "-f", userDataDir).Run()
 	if !waitForExit(userDataDir, chromeExitTimeout) {
 		_ = exec.Command("pkill", "-KILL", "-f", userDataDir).Run()
 		waitForExit(userDataDir, chromeExitTimeout)
