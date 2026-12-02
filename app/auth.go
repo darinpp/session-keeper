@@ -362,7 +362,12 @@ func openAppChrome(rawURL string, headless bool) (func(), error) {
 // clearChromeSessions deletes the tabs Chrome saved for userDataDir's
 // profile, so the next launch opens only the URL it's given.
 func clearChromeSessions(userDataDir string) error {
-	return os.RemoveAll(filepath.Join(userDataDir, "Default", "Sessions"))
+	for _, name := range []string{"Sessions", "Sessions_Encrypted"} {
+		if err := os.RemoveAll(filepath.Join(userDataDir, "Default", name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // chromeOpenArgs returns the "open" arguments that launch Chrome on

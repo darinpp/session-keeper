@@ -101,14 +101,19 @@ func TestAppChromeDir_IsUnderAppSupport(t *testing.T) {
 func TestClearChromeSessions_RemovesSavedTabsAndKeepsCookies(t *testing.T) {
 	dir := t.TempDir()
 	sessions := filepath.Join(dir, "Default", "Sessions")
+	encrypted := filepath.Join(dir, "Default", "Sessions_Encrypted")
 	cookies := filepath.Join(dir, "Default", "Cookies")
-	require.NoError(t, os.MkdirAll(sessions, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(sessions, "Session_1"), nil, 0o600))
+	for _, d := range []string{sessions, encrypted} {
+		require.NoError(t, os.MkdirAll(d, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(d, "Session_1"), nil, 0o600))
+	}
 	require.NoError(t, os.WriteFile(cookies, nil, 0o600))
 
 	require.NoError(t, clearChromeSessions(dir))
 
 	_, err := os.Stat(sessions)
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(encrypted)
 	require.True(t, os.IsNotExist(err))
 	_, err = os.Stat(cookies)
 	require.NoError(t, err)
