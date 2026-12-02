@@ -352,6 +352,9 @@ func openAppChrome(rawURL string, headless bool) (func(), error) {
 	if err := clearChromeSessions(dir); err != nil {
 		return nil, fmt.Errorf("clear app Chrome tabs: %w", err)
 	}
+	if err := nameChromeProfile(dir); err != nil {
+		log.Printf("name app Chrome profile: %v", err)
+	}
 	if err := exec.Command("open", chromeOpenArgs(dir, rawURL, headless)...).Run(); err != nil {
 		return nil, fmt.Errorf("launch Chrome: %w", err)
 	}
