@@ -98,6 +98,22 @@ func TestAppChromeDir_IsUnderAppSupport(t *testing.T) {
 	require.Equal(t, filepath.Join(home, "Library", "Application Support", BundleID, "chrome"), appChromeDir())
 }
 
+func TestClearChromeSessions_RemovesSavedTabsAndKeepsCookies(t *testing.T) {
+	dir := t.TempDir()
+	sessions := filepath.Join(dir, "Default", "Sessions")
+	cookies := filepath.Join(dir, "Default", "Cookies")
+	require.NoError(t, os.MkdirAll(sessions, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(sessions, "Session_1"), nil, 0o600))
+	require.NoError(t, os.WriteFile(cookies, nil, 0o600))
+
+	require.NoError(t, clearChromeSessions(dir))
+
+	_, err := os.Stat(sessions)
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(cookies)
+	require.NoError(t, err)
+}
+
 func TestRemoveStaleChromeProfiles(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	stale := filepath.Join(os.TempDir(), ExecName+"-chrome-123")

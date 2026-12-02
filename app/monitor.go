@@ -68,6 +68,7 @@ type Monitor struct {
 	checkNowCh       chan struct{}
 	authenticate     func(ctx context.Context, inst SSOInstance, background bool) (*SSOToken, error)
 	connected        func(ctx context.Context) bool
+	notify           func(title, message string)
 	mu               sync.Mutex
 	attempts         map[string]*authAttempt // in-flight sign-in per StartURL, guarded by mu
 	lastRenewAttempt sync.Map                // per-StartURL time.Time of last failed refresh
@@ -83,6 +84,7 @@ func NewMonitor(instances []SSOInstance) *Monitor {
 		checkNowCh:   make(chan struct{}, 1),
 		authenticate: Authenticate,
 		connected:    checkConnectivity,
+		notify:       notifyUser,
 		attempts:     make(map[string]*authAttempt),
 	}
 }
@@ -186,6 +188,9 @@ func (m *Monitor) TriggerAuth(ctx context.Context, inst SSOInstance, background 
 		log.Printf("authentication failed for %s: %v", inst.StartURL, err)
 		if m.isCurrentAttempt(inst.StartURL, a) {
 			m.send(SessionStatus{State: StateExpired, Instance: inst})
+			if background && a.ctx.Err() == nil {
+				m.notify(AppName, "AWS sign-in needs you. Click Login in the menu bar to sign in again.")
+			}
 		}
 		return
 	}

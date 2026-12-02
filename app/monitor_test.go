@@ -70,6 +70,62 @@ func TestTriggerAuth_SupersededAttemptKeepsSlot(t *testing.T) {
 	require.True(t, mon.authInFlight(inst.StartURL))
 }
 
+// recordNotify stubs Monitor.notify, counting the notifications shown.
+func recordNotify(count *int) func(string, string) {
+	return func(string, string) { *count++ }
+}
+
+func failingAuth(context.Context, SSOInstance, bool) (*SSOToken, error) {
+	return nil, errors.New("waiting for sign-in: context deadline exceeded")
+}
+
+func TestTriggerAuth_FailedBackgroundSignInNotifies(t *testing.T) {
+	mon := NewMonitor(nil)
+	mon.authenticate = failingAuth
+	mon.connected = func(context.Context) bool { return true }
+	var notified int
+	mon.notify = recordNotify(&notified)
+	inst := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1"}
+
+	mon.TriggerAuth(context.Background(), inst, true)
+
+	require.Equal(t, 1, notified)
+}
+
+func TestTriggerAuth_FailedManualSignInDoesNotNotify(t *testing.T) {
+	mon := NewMonitor(nil)
+	mon.authenticate = failingAuth
+	var notified int
+	mon.notify = recordNotify(&notified)
+	inst := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1"}
+
+	mon.TriggerAuth(context.Background(), inst, false)
+
+	require.Zero(t, notified)
+}
+
+func TestTriggerAuth_CancelledBackgroundSignInDoesNotNotify(t *testing.T) {
+	mon := NewMonitor(nil)
+	calls := make(chan bool, 1)
+	mon.authenticate = blockingAuth(calls)
+	mon.connected = func(context.Context) bool { return true }
+	var notified int
+	mon.notify = recordNotify(&notified)
+	inst := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1"}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	done := make(chan struct{})
+	go func() {
+		mon.TriggerAuth(ctx, inst, true)
+		close(done)
+	}()
+	<-calls
+	cancel()
+	<-done
+
+	require.Zero(t, notified)
+}
+
 func TestTriggerAuth_BackgroundWaitsForConnectivity(t *testing.T) {
 	mon := NewMonitor(nil)
 	calls := make(chan bool, 1)

@@ -349,11 +349,20 @@ func openAppChrome(rawURL string, headless bool) (func(), error) {
 		return nil, fmt.Errorf("create app Chrome profile: %w", err)
 	}
 	stopChrome(dir)
+	if err := clearChromeSessions(dir); err != nil {
+		return nil, fmt.Errorf("clear app Chrome tabs: %w", err)
+	}
 	if err := exec.Command("open", chromeOpenArgs(dir, rawURL, headless)...).Run(); err != nil {
 		return nil, fmt.Errorf("launch Chrome: %w", err)
 	}
 	log.Printf("Chrome launched on the app profile (headless=%t)", headless)
 	return func() { stopChrome(dir) }, nil
+}
+
+// clearChromeSessions deletes the tabs Chrome saved for userDataDir's
+// profile, so the next launch opens only the URL it's given.
+func clearChromeSessions(userDataDir string) error {
+	return os.RemoveAll(filepath.Join(userDataDir, "Default", "Sessions"))
 }
 
 // chromeOpenArgs returns the "open" arguments that launch Chrome on
