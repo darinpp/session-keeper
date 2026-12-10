@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log"
 	"os/exec"
 	"time"
 
@@ -69,6 +70,11 @@ func onReady() {
 		"Expire token and invalidate refresh token; re-authenticates via the identity provider")
 	mTokenRemove := mTokenMenu.AddSubMenuItem("Remove",
 		"Expire token and invalidate refresh token")
+	settings := LoadSettings()
+	mSettings := mSession.AddSubMenuItem("Settings", "Session Keeper settings")
+	mAutoSignIn := mSettings.AddSubMenuItemCheckbox("Automatic Browser Sign-in",
+		"When the session ends, sign in again with headless Chrome instead of waiting for Login",
+		settings.AutoSignIn)
 	mStartAtLogin := mSession.AddSubMenuItemCheckbox("Start at Login",
 		"Open automatically when you log in", LoginItemEnabled())
 	mOpenLog := mSession.AddSubMenuItem("Open Log", "Open the log file")
@@ -91,6 +97,7 @@ func onReady() {
 	shutdownMon = mon
 
 	removeStaleChromeProfiles()
+	mon.SetAutoSignIn(settings.AutoSignIn)
 	go mon.Run(ctx)
 	OnScreensWake(mon.ResetAutoAuth)
 
@@ -141,6 +148,19 @@ func onReady() {
 			case <-mTokenRemove.ClickedCh:
 				skipHeadlessOnce.Store(true)
 				go forceExpire(instances, true)
+			case <-mAutoSignIn.ClickedCh:
+				enabled := !mAutoSignIn.Checked()
+				if err := SaveSettings(Settings{AutoSignIn: enabled}); err != nil {
+					log.Printf("save settings: %v", err)
+					continue
+				}
+				if enabled {
+					mAutoSignIn.Check()
+				} else {
+					mAutoSignIn.Uncheck()
+				}
+				mon.SetAutoSignIn(enabled)
+				log.Printf("Automatic Browser Sign-in turned %s from the menu", onOff(enabled))
 			case <-mStartAtLogin.ClickedCh:
 				if mStartAtLogin.Checked() {
 					_ = DisableLoginItem()
@@ -229,6 +249,13 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm %ds", m, s)
 	}
 	return fmt.Sprintf("%ds", s)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 func handleQuit(mQuit *systray.MenuItem) {

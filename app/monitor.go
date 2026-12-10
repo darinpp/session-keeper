@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
@@ -73,6 +74,7 @@ type Monitor struct {
 	attempts         map[string]*authAttempt // in-flight sign-in per StartURL, guarded by mu
 	lastRenewAttempt sync.Map                // per-StartURL time.Time of last failed refresh
 	autoAuthGivenUp  sync.Map                // per-StartURL: true once an automatic re-auth has been tried this expiry
+	autoSignInOff    atomic.Bool             // true when expired sessions wait for Login instead of a background sign-in
 	deadRefresh      sync.Map                // per-StartURL: refresh token string AWS rejected with invalid_grant
 	wg               sync.WaitGroup          // tracks in-flight auth attempts for graceful shutdown
 }
@@ -189,7 +191,7 @@ func (m *Monitor) TriggerAuth(ctx context.Context, inst SSOInstance, background 
 		if m.isCurrentAttempt(inst.StartURL, a) {
 			m.send(SessionStatus{State: StateExpired, Instance: inst})
 			if background && a.ctx.Err() == nil {
-				m.notify(AppName, "AWS sign-in needs you. Click Login in the menu bar to sign in again.")
+				m.notify(AppName, loginNeededMessage)
 			}
 		}
 		return
@@ -304,8 +306,11 @@ func (m *Monitor) checkAll(ctx context.Context) {
 			}
 			if m.shouldAutoAuth(inst.StartURL) {
 				m.autoAuthGivenUp.Store(inst.StartURL, true)
-				go m.TriggerAuth(ctx, inst, true)
-				continue
+				if !m.autoSignInOff.Load() {
+					go m.TriggerAuth(ctx, inst, true)
+					continue
+				}
+				m.notify(AppName, loginNeededMessage)
 			}
 			m.send(SessionStatus{State: StateExpired, Instance: inst})
 			continue
@@ -384,6 +389,16 @@ func (m *Monitor) noteRefreshFailure(startURL string, token *SSOToken, err error
 func (m *Monitor) shouldAutoAuth(startURL string) bool {
 	_, gaveUp := m.autoAuthGivenUp.Load(startURL)
 	return !gaveUp
+}
+
+// SetAutoSignIn turns background browser sign-in on or off; turning it on
+// retries any session that is already waiting for Login.
+func (m *Monitor) SetAutoSignIn(enabled bool) {
+	m.autoSignInOff.Store(!enabled)
+	if enabled {
+		m.ResetAutoAuth()
+		m.CheckNow()
+	}
 }
 
 // ResetAutoAuth allows one more automatic re-authentication attempt for every

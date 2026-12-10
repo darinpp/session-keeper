@@ -1,0 +1,41 @@
+package app
+
+import (
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+)
+
+// Settings holds user-configurable app preferences, persisted separately
+// from cached tokens/registrations.
+type Settings struct {
+	AutoSignIn bool `json:"autoSignIn,omitempty"`
+}
+
+func settingsFile() string {
+	return filepath.Join(homeDir(), "Library", "Application Support", BundleID, "settings.json")
+}
+
+// LoadSettings reads persisted settings, returning a zero-value Settings if
+// none have been saved yet or they can't be read.
+func LoadSettings() Settings {
+	var s Settings
+	data, err := os.ReadFile(settingsFile())
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("read settings: %v", err)
+		}
+		return s
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		log.Printf("parse settings: %v", err)
+		return Settings{}
+	}
+	return s
+}
+
+// SaveSettings writes settings to disk atomically.
+func SaveSettings(s Settings) error {
+	return atomicWriteJSON(settingsFile(), s)
+}

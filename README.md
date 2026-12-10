@@ -26,13 +26,14 @@ The menu-bar icon is a moon phase showing how much of the current token's lifeti
 
 - **Login** — re-authenticate now in a Chrome window on the app's own profile, replacing any renewal already in progress; the window closes once you're signed in
 - **Token** — test helpers: **Refresh** (expire the access token, keep the refresh token), **Federation** (expire and invalidate the refresh token, forcing a fresh sign-in), **Remove** (same as Federation, but skips the silent browser method to test the fallback)
+- **Settings** → **Automatic Browser Sign-in** — when the session ends, sign in again in the background with headless Chrome; off by default, so the app waits for **Login** instead
 - **Start at Login** — open automatically when you log in
 - **Open Log** — open the log file
 - **Quit**
 
 ## Silent renewal
 
-The app keeps its own Chrome profile in `~/Library/Application Support/com.darinpp.session-keeper/chrome`, separate from your everyday Chrome, so both can run at once. **Login** signs in to the identity provider in a Chrome window on that profile. When a session later needs to re-authenticate automatically, the app runs headless Chrome on the same profile, so the identity provider's session completes the sign-in without anything becoming visible, and Chrome is closed again afterwards. An automatic attempt waits until the network is reachable. If Chrome can't be launched, the attempt fails immediately and the log says why. If the identity provider wants you to sign in again (e.g. MFA or a passkey), the attempt times out after 90 seconds; the app shows a notification, tries once more the next time the screens wake (e.g. when you open the lid), and otherwise waits for a manual **Login** click.
+The app keeps its own Chrome profile in `~/Library/Application Support/com.darinpp.session-keeper/chrome`, separate from your everyday Chrome, so both can run at once. **Login** signs in to the identity provider in a Chrome window on that profile. With **Automatic Browser Sign-in** turned on, when a session later needs to re-authenticate, the app runs headless Chrome on the same profile, so the identity provider's session completes the sign-in without anything becoming visible, and Chrome is closed again afterwards. An automatic attempt waits until the network is reachable. If Chrome can't be launched, the attempt fails immediately and the log says why. If the identity provider wants you to sign in again (e.g. MFA or a passkey), the attempt times out after 90 seconds; the app shows a notification, tries once more the next time the screens wake (e.g. when you open the lid), and otherwise waits for a manual **Login** click. With it off, the default, the app still renews the session with its refresh token, but when the session ends it only shows the notification and waits for **Login**.
 
 ## Security Q&A
 

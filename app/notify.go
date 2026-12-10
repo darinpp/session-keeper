@@ -5,6 +5,8 @@ import (
 	"os/exec"
 )
 
+const loginNeededMessage = "AWS sign-in needs you. Click Login in the menu bar to sign in again."
+
 // notifyUser shows a macOS notification with title and message.
 func notifyUser(title, message string) {
 	err := exec.Command("osascript",

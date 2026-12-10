@@ -167,6 +167,73 @@ func TestCheckAll_ExpiredTokenShowsRenewingWhileAutoAuthRuns(t *testing.T) {
 	require.Equal(t, StateRenewing, (<-mon.StatusCh()).State)
 }
 
+// expiredSessionMonitor returns a monitor for one instance whose cached token
+// has expired with no refresh token, reporting each sign-in on signIns and
+// counting notifications in notified.
+func expiredSessionMonitor(t *testing.T, signIns chan<- bool, notified *int) *Monitor {
+	t.Setenv("HOME", t.TempDir())
+	inst := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1"}
+	require.NoError(t, SaveToken(&SSOToken{
+		StartURL:  inst.StartURL,
+		Region:    inst.Region,
+		ExpiresAt: time.Now().UTC().Add(-time.Minute).Format(timeFormat),
+	}))
+	mon := NewMonitor([]SSOInstance{inst})
+	mon.authenticate = func(_ context.Context, _ SSOInstance, background bool) (*SSOToken, error) {
+		signIns <- background
+		return nil, errors.New("sign-in not completed")
+	}
+	mon.connected = func(context.Context) bool { return true }
+	mon.notify = recordNotify(notified)
+	return mon
+}
+
+func TestCheckAll_AutoSignInOffSkipsBrowserSignIn(t *testing.T) {
+	signIns := make(chan bool, 1)
+	var notified int
+	mon := expiredSessionMonitor(t, signIns, &notified)
+	mon.SetAutoSignIn(false)
+
+	mon.checkAll(context.Background())
+
+	// A sign-in would have been started by now if checkAll had triggered one.
+	select {
+	case <-signIns:
+		require.Fail(t, "background sign-in started")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestCheckAll_AutoSignInOffNotifiesOncePerExpiry(t *testing.T) {
+	signIns := make(chan bool, 1)
+	var notified int
+	mon := expiredSessionMonitor(t, signIns, &notified)
+	mon.SetAutoSignIn(false)
+
+	mon.checkAll(context.Background())
+	mon.checkAll(context.Background())
+
+	require.Equal(t, 1, notified)
+}
+
+func TestSetAutoSignIn_TurningOnStartsBrowserSignIn(t *testing.T) {
+	signIns := make(chan bool, 1)
+	var notified int
+	mon := expiredSessionMonitor(t, signIns, &notified)
+	mon.SetAutoSignIn(false)
+	mon.checkAll(context.Background())
+
+	mon.SetAutoSignIn(true)
+	mon.checkAll(context.Background())
+
+	select {
+	case background := <-signIns:
+		require.True(t, background)
+	case <-time.After(2 * time.Second):
+		require.Fail(t, "no background sign-in started")
+	}
+}
+
 func TestMonitorRun_ExitsOnContextCancel(t *testing.T) {
 	mon := NewMonitor(nil)
 
