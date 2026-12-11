@@ -234,6 +234,103 @@ func TestSetAutoSignIn_TurningOnStartsBrowserSignIn(t *testing.T) {
 	}
 }
 
+// awsRefreshMonitor returns a monitor for one instance whose cached token
+// expires at expiresAt, with an AWS call stub that counts calls and, when
+// succeed is set, writes a fresh token as the SDK would.
+func awsRefreshMonitor(t *testing.T,
+	inst SSOInstance, expiresAt time.Time, succeed bool, calls *int,
+) *Monitor {
+	t.Setenv("HOME", t.TempDir())
+	require.NoError(t, SaveToken(inst.CacheKey(), &SSOToken{
+		StartURL: inst.StartURL, Region: inst.Region, AccessToken: "old",
+		ExpiresAt: expiresAt.UTC().Format(timeFormat),
+	}))
+	mon := NewMonitor([]SSOInstance{inst})
+	mon.authenticate = blockingAuth(make(chan bool, 10))
+	mon.connected = func(context.Context) bool { return true }
+	mon.notify = func(string, string) {}
+	mon.callAWS = func(context.Context, SSOInstance) (string, error) {
+		*calls++
+		if !succeed {
+			return "", errors.New("refresh cached SSO token failed")
+		}
+		require.NoError(t, SaveToken(inst.CacheKey(), &SSOToken{
+			StartURL: inst.StartURL, Region: inst.Region, AccessToken: "new",
+			ExpiresAt: time.Now().UTC().Add(time.Hour).Format(timeFormat),
+		}))
+		return "Wires-SWE (profile test)", nil
+	}
+	return mon
+}
+
+var sessionInst = SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1",
+	SessionName: "corp", Profile: "test"}
+
+func TestCheckAll_ExpiredSessionTokenRenewedThroughAWS(t *testing.T) {
+	var calls int
+	mon := awsRefreshMonitor(t, sessionInst, time.Now().Add(-time.Minute), true, &calls)
+
+	mon.checkAll(context.Background())
+
+	status := <-mon.StatusCh()
+	require.Equal(t, SessionStatus{State: StateValid, Instance: sessionInst, Identity: "Wires-SWE (profile test)"},
+		SessionStatus{State: status.State, Instance: status.Instance, Identity: status.Identity})
+}
+
+func TestCheckAll_LegacyProfileNeverCallsAWS(t *testing.T) {
+	var calls int
+	legacy := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1", Profile: "test"}
+	mon := awsRefreshMonitor(t, legacy, time.Now().Add(-time.Minute), true, &calls)
+
+	mon.checkAll(context.Background())
+
+	require.Zero(t, calls)
+}
+
+func TestCheckAll_SelfRefreshSkipsAWSCall(t *testing.T) {
+	var calls int
+	mon := awsRefreshMonitor(t, sessionInst, time.Now().Add(-time.Minute), true, &calls)
+	mon.SetSelfRefresh(true)
+
+	mon.checkAll(context.Background())
+
+	require.Zero(t, calls)
+}
+
+func TestCheckAll_ValidSessionTokenCallsAWSOncePerInterval(t *testing.T) {
+	var calls int
+	mon := awsRefreshMonitor(t, sessionInst, time.Now().Add(time.Hour), true, &calls)
+
+	mon.checkAll(context.Background())
+	mon.checkAll(context.Background())
+
+	require.Equal(t, 1, calls)
+}
+
+func TestCheckAll_ExpiryRightAfterAWSCallStillRefreshes(t *testing.T) {
+	var calls int
+	mon := awsRefreshMonitor(t, sessionInst, time.Now().Add(time.Hour), true, &calls)
+	mon.checkAll(context.Background())
+	require.NoError(t, SaveToken(sessionInst.CacheKey(), &SSOToken{
+		StartURL: sessionInst.StartURL, Region: sessionInst.Region,
+		ExpiresAt: time.Now().Add(-time.Second).UTC().Format(timeFormat),
+	}))
+
+	mon.checkAll(context.Background())
+
+	require.Equal(t, 2, calls)
+}
+
+func TestCheckAll_FailedAWSCallNotRetriedEveryCheck(t *testing.T) {
+	var calls int
+	mon := awsRefreshMonitor(t, sessionInst, time.Now().Add(-time.Minute), false, &calls)
+
+	mon.checkAll(context.Background())
+	mon.checkAll(context.Background())
+
+	require.Equal(t, 1, calls)
+}
+
 func TestMonitorRun_ExitsOnContextCancel(t *testing.T) {
 	mon := NewMonitor(nil)
 

@@ -10,7 +10,8 @@ import (
 // Settings holds user-configurable app preferences, persisted separately
 // from cached tokens/registrations.
 type Settings struct {
-	AutoSignIn bool `json:"autoSignIn,omitempty"`
+	AutoSignIn  bool `json:"autoSignIn,omitempty"`
+	SelfRefresh bool `json:"selfRefresh,omitempty"`
 }
 
 func settingsFile() string {

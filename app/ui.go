@@ -62,6 +62,9 @@ func onReady() {
 	mSession := systray.AddMenuItem("AWS SSO", "AWS SSO session")
 	mStatus := mSession.AddSubMenuItem("Loading...", "Session status")
 	mStatus.Disable()
+	mIdentity := mSession.AddSubMenuItem("", "Role used for the last AWS call")
+	mIdentity.Disable()
+	mIdentity.Hide()
 	mLogin := mSession.AddSubMenuItem("Login", "Re-authenticate SSO")
 	mTokenMenu := mSession.AddSubMenuItem("Token", "Token test helpers")
 	mTokenRefresh := mTokenMenu.AddSubMenuItem("Refresh",
@@ -75,6 +78,9 @@ func onReady() {
 	mAutoSignIn := mSettings.AddSubMenuItemCheckbox("Automatic Browser Sign-in",
 		"When the session ends, sign in again with headless Chrome instead of waiting for Login",
 		settings.AutoSignIn)
+	mAWSRefresh := mSettings.AddSubMenuItemCheckbox("Refresh Through AWS",
+		"Renew sso-session tokens with an AWS call through the SDK, as the AWS CLI does, instead of refreshing them directly",
+		!settings.SelfRefresh)
 	mStartAtLogin := mSession.AddSubMenuItemCheckbox("Start at Login",
 		"Open automatically when you log in", LoginItemEnabled())
 	mOpenLog := mSession.AddSubMenuItem("Open Log", "Open the log file")
@@ -98,6 +104,7 @@ func onReady() {
 
 	removeStaleChromeProfiles()
 	mon.SetAutoSignIn(settings.AutoSignIn)
+	mon.SetSelfRefresh(settings.SelfRefresh)
 	go mon.Run(ctx)
 	OnScreensWake(mon.ResetAutoAuth)
 
@@ -121,6 +128,10 @@ func onReady() {
 					}
 				}
 				updateUI(mStatus, &status)
+				if status.Identity != "" {
+					mIdentity.SetTitle("Role: " + status.Identity)
+					mIdentity.Show()
+				}
 			case <-mLogin.ClickedCh:
 				go func() {
 					for _, inst := range instances {
@@ -149,18 +160,15 @@ func onReady() {
 				skipHeadlessOnce.Store(true)
 				go forceExpire(instances, true)
 			case <-mAutoSignIn.ClickedCh:
-				enabled := !mAutoSignIn.Checked()
-				if err := SaveSettings(Settings{AutoSignIn: enabled}); err != nil {
-					log.Printf("save settings: %v", err)
-					continue
+				if on, ok := toggleSetting(mAutoSignIn, "Automatic Browser Sign-in",
+					func(s *Settings, on bool) { s.AutoSignIn = on }); ok {
+					mon.SetAutoSignIn(on)
 				}
-				if enabled {
-					mAutoSignIn.Check()
-				} else {
-					mAutoSignIn.Uncheck()
+			case <-mAWSRefresh.ClickedCh:
+				if on, ok := toggleSetting(mAWSRefresh, "Refresh Through AWS",
+					func(s *Settings, on bool) { s.SelfRefresh = !on }); ok {
+					mon.SetSelfRefresh(!on)
 				}
-				mon.SetAutoSignIn(enabled)
-				log.Printf("Automatic Browser Sign-in turned %s from the menu", onOff(enabled))
 			case <-mStartAtLogin.ClickedCh:
 				if mStartAtLogin.Checked() {
 					_ = DisableLoginItem()
@@ -256,6 +264,27 @@ func onOff(on bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// toggleSetting flips item's checkmark and saves the new state through set,
+// returning the new state and whether it was saved.
+func toggleSetting(item *systray.MenuItem,
+	name string, set func(s *Settings, on bool),
+) (on, ok bool) {
+	on = !item.Checked()
+	s := LoadSettings()
+	set(&s, on)
+	if err := SaveSettings(s); err != nil {
+		log.Printf("save settings: %v", err)
+		return on, false
+	}
+	if on {
+		item.Check()
+	} else {
+		item.Uncheck()
+	}
+	log.Printf("%s turned %s from the menu", name, onOff(on))
+	return on, true
 }
 
 func handleQuit(mQuit *systray.MenuItem) {

@@ -27,6 +27,13 @@ const warningThreshold = 15 * time.Minute
 const connectivityCheckInterval = 15 * time.Second
 const networkTimeout = 30 * time.Second
 
+// awsCallInterval is how often a session renewed through AWS is checked while
+// its token is valid; awsRetryInterval spaces out retries after a failed call.
+const (
+	awsCallInterval  = 15 * time.Minute
+	awsRetryInterval = time.Minute
+)
+
 // SessionStatus is broadcast by the monitor to the UI.
 type SessionStatus struct {
 	State           SessionState
@@ -34,6 +41,7 @@ type SessionStatus struct {
 	Fraction        float64 // fraction of the token's lifetime remaining, in [0, 1]
 	Instance        SSOInstance
 	HasRefreshToken bool
+	Identity        string // role and profile from the last AWS call, if any
 }
 
 // tokenStatus derives the display status for a cached token.
@@ -69,12 +77,17 @@ type Monitor struct {
 	checkNowCh       chan struct{}
 	authenticate     func(ctx context.Context, inst SSOInstance, background bool) (*SSOToken, error)
 	connected        func(ctx context.Context) bool
+	callAWS          func(ctx context.Context, inst SSOInstance) (string, error)
 	notify           func(title, message string)
 	mu               sync.Mutex
 	attempts         map[string]*authAttempt // in-flight sign-in per instance key, guarded by mu
 	lastRenewAttempt sync.Map                // per instance key: time.Time of last failed refresh
 	autoAuthGivenUp  sync.Map                // per instance key: true once an automatic re-auth has been tried this expiry
 	autoSignInOff    atomic.Bool             // true when expired sessions wait for Login instead of a background sign-in
+	selfRefresh      atomic.Bool             // true when sso-session tokens are refreshed by the app instead of an AWS call
+	lastAWSCall      sync.Map                // per instance key: time.Time of the last AWS call
+	lastAWSFailure   sync.Map                // per instance key: time.Time of the last failed AWS call
+	identity         sync.Map                // per instance key: identity from the last successful AWS call
 	deadRefresh      sync.Map                // per instance key: refresh token string AWS rejected with invalid_grant
 	wg               sync.WaitGroup          // tracks in-flight auth attempts for graceful shutdown
 }
@@ -86,6 +99,7 @@ func NewMonitor(instances []SSOInstance) *Monitor {
 		checkNowCh:   make(chan struct{}, 1),
 		authenticate: Authenticate,
 		connected:    checkConnectivity,
+		callAWS:      callerIdentity,
 		notify:       notifyUser,
 		attempts:     make(map[string]*authAttempt),
 	}
@@ -110,7 +124,11 @@ func (m *Monitor) send(s SessionStatus) {
 }
 
 func (m *Monitor) sendStatus(token *SSOToken, inst SSOInstance) {
-	m.send(tokenStatus(token, inst))
+	status := tokenStatus(token, inst)
+	if id, ok := m.identity.Load(inst.CacheKey()); ok {
+		status.Identity = id.(string)
+	}
+	m.send(status)
 }
 
 func checkConnectivity(ctx context.Context) bool {
@@ -199,6 +217,7 @@ func (m *Monitor) TriggerAuth(ctx context.Context, inst SSOInstance, background 
 	}
 
 	m.autoAuthGivenUp.Delete(key)
+	m.lastAWSCall.Delete(key)
 	m.sendStatus(token, inst)
 }
 
@@ -318,7 +337,11 @@ func (m *Monitor) checkAll(ctx context.Context) {
 			continue
 		}
 
-		if m.shouldRenew(key, token) && m.tryRefresh(ctx, inst, token) {
+		if m.refreshesThroughAWS(inst) {
+			if !recentlyAt(&m.lastAWSCall, key, awsCallInterval) && m.tryAWSCall(ctx, inst) {
+				continue
+			}
+		} else if m.shouldRenew(key, token) && m.tryRefresh(ctx, inst, token) {
 			continue
 		}
 		m.sendStatus(token, inst)
@@ -329,6 +352,9 @@ func (m *Monitor) checkAll(ctx context.Context) {
 // reports whether that succeeded.
 func (m *Monitor) tryRefresh(ctx context.Context, inst SSOInstance, token *SSOToken) bool {
 	key := inst.CacheKey()
+	if m.refreshesThroughAWS(inst) {
+		return !recentlyAt(&m.lastAWSFailure, key, awsRetryInterval) && m.tryAWSCall(ctx, inst)
+	}
 	if !m.refreshable(key, token) {
 		return false
 	}
@@ -342,6 +368,60 @@ func (m *Monitor) tryRefresh(ctx context.Context, inst SSOInstance, token *SSOTo
 	m.lastRenewAttempt.Delete(key)
 	m.sendStatus(refreshed, inst)
 	return true
+}
+
+// refreshesThroughAWS reports whether inst's token is renewed by an AWS call
+// through the SDK instead of by the app's own refresh.
+func (m *Monitor) refreshesThroughAWS(inst SSOInstance) bool {
+	return inst.SessionName != "" && !m.selfRefresh.Load()
+}
+
+// recentlyAt reports whether times holds a time for key less than d ago.
+func recentlyAt(times *sync.Map, key string, d time.Duration) bool {
+	t, ok := times.Load(key)
+	return ok && time.Since(t.(time.Time)) < d
+}
+
+// tryAWSCall makes the AWS call for inst, which refreshes its token if it has
+// expired, and reports whether inst then has a valid token.
+func (m *Monitor) tryAWSCall(ctx context.Context, inst SSOInstance) bool {
+	key := inst.CacheKey()
+	m.lastAWSCall.Store(key, time.Now())
+	before, _ := LoadToken(key)
+
+	callCtx, cancel := context.WithTimeout(ctx, networkTimeout)
+	defer cancel()
+	identity, err := m.callAWS(callCtx, inst)
+	if err != nil {
+		log.Printf("AWS call for %s failed: %v", key, err)
+		m.lastAWSFailure.Store(key, time.Now())
+		return false
+	}
+	m.identity.Store(key, identity)
+
+	token, err := LoadToken(key)
+	if err != nil || token.IsExpired() {
+		log.Printf("AWS call for %s succeeded but its token is not valid: %v", key, err)
+		m.lastAWSFailure.Store(key, time.Now())
+		return false
+	}
+	m.lastAWSFailure.Delete(key)
+	if before == nil || before.ExpiresAt != token.ExpiresAt {
+		token.ReceivedAt = time.Now().UTC().Format(timeFormat)
+		if err := SaveToken(key, token); err != nil {
+			log.Printf("save refreshed token for %s: %v", key, err)
+		}
+		log.Printf("Token refreshed through AWS for %s as %s (expires in %s)",
+			key, identity, formatDuration(token.TimeRemaining()))
+	}
+	m.sendStatus(token, inst)
+	return true
+}
+
+// SetSelfRefresh chooses whether sso-session tokens are refreshed by the app
+// itself rather than by an AWS call through the SDK.
+func (m *Monitor) SetSelfRefresh(enabled bool) {
+	m.selfRefresh.Store(enabled)
 }
 
 // shouldRenew reports whether a still-valid token has one third or less of

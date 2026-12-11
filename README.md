@@ -5,7 +5,7 @@ Session Keeper is a macOS menu-bar app that keeps an AWS IAM Identity Center (SS
 ## Requirements
 
 - macOS on Apple Silicon (arm64)
-- An SSO instance configured in `~/.aws/config` (`sso_start_url` + `sso_region`)
+- Profiles in `~/.aws/config` that use an `[sso-session]` (recommended) or set `sso_start_url` + `sso_region` directly
 - Google Chrome in `/Applications`
 
 ## Install
@@ -26,10 +26,16 @@ The menu-bar icon is a moon phase showing how much of the current token's lifeti
 
 - **Login** — re-authenticate now in a Chrome window on the app's own profile, replacing any renewal already in progress; the window closes once you're signed in
 - **Token** — test helpers: **Refresh** (expire the access token, keep the refresh token), **Federation** (expire and invalidate the refresh token, forcing a fresh sign-in), **Remove** (same as Federation, but skips the silent browser method to test the fallback)
+- **Role** — the role and profile the last AWS call ran as (see **Refresh Through AWS**)
+- **Settings** → **Refresh Through AWS** — on by default; see [Token refresh](#token-refresh)
 - **Settings** → **Automatic Browser Sign-in** — when the session ends, sign in again in the background with headless Chrome; off by default, so the app waits for **Login** instead
 - **Start at Login** — open automatically when you log in
 - **Open Log** — open the log file
 - **Quit**
+
+## Token refresh
+
+The app keeps one session per `[sso-session]` that a profile uses, in the token file the AWS CLI uses for it (named after the session), and one per start URL of legacy profiles. The token file records the OIDC client that issued it, so the AWS CLI and SDKs can refresh it too. With **Refresh Through AWS** on, the default, an `[sso-session]` token is not refreshed by the app itself: the app calls STS `GetCallerIdentity` through the AWS SDK with the first profile that uses the session, which makes the SDK refresh the token when it has expired, exactly as the AWS CLI does. The call runs every 15 minutes, and right after the token expires; its role shows in the menu. Legacy profiles, or the option turned off, use the app's own refresh. Either way, refreshing only lasts until the IAM Identity Center session ends; after that a new sign-in is needed.
 
 ## Silent renewal
 
@@ -38,13 +44,13 @@ The app keeps its own Chrome profile in `~/Library/Application Support/com.darin
 ## Security Q&A
 
 **What does the app talk to over the network?**
-Only AWS IAM Identity Center OIDC (`oidc.<region>.amazonaws.com`) and a TCP dial to `1.1.1.1:53` to detect connectivity. There is no telemetry.
+AWS IAM Identity Center OIDC (`oidc.<region>.amazonaws.com`), and with **Refresh Through AWS** the AWS SDK's calls for it: the IAM Identity Center portal (`portal.sso.<region>.amazonaws.com`) for role credentials and STS for `GetCallerIdentity`. Plus a TCP dial to `1.1.1.1:53` to detect connectivity. There is no telemetry.
 
 **How is the sign-in protected?**
 It uses the `authorization_code` grant with PKCE (S256) and a random `state` that is verified on the callback. The callback listener binds to `127.0.0.1` on a random port and is shut down as soon as the flow finishes.
 
 **Where are tokens stored?**
-In `~/.aws/sso/cache/`, the same place and format the AWS CLI uses, so no new secret store is introduced. Files are written atomically with mode `0600` in a `0700` directory, and permissions are restricted before any token data is written. Tokens are never logged.
+In `~/.aws/sso/cache/`, the same place, file names and format the AWS CLI uses, so no new secret store is introduced. Files are written atomically with mode `0600` in a `0700` directory, and permissions are restricted before any token data is written. Tokens are never logged.
 
 **Does the app read my Chrome profile or cookies?**
 No. It never touches your everyday Chrome profile. It only starts Chrome on its own profile directory (mode `0700`), and Chrome itself encrypts that profile's cookies with its Keychain key. The app never reads the cookies or the Keychain.
