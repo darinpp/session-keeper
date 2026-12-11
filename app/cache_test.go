@@ -112,7 +112,7 @@ func TestSaveAndLoadToken(t *testing.T) {
 		ReceivedAt:  time.Now().UTC().Format(timeFormat),
 	}
 
-	err := SaveToken(token)
+	err := SaveToken(token.StartURL, token)
 	require.NoError(t, err)
 
 	loaded, err := LoadToken(token.StartURL)

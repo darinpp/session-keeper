@@ -116,7 +116,7 @@ func onReady() {
 				lastStatus = status
 				cachedToken = nil
 				if status.State == StateValid || status.State == StateWarning {
-					if token, err := LoadToken(status.Instance.StartURL); err == nil {
+					if token, err := LoadToken(status.Instance.CacheKey()); err == nil {
 						cachedToken = token
 					}
 				}
@@ -226,7 +226,7 @@ func updateUI(mStatus *systray.MenuItem, status *SessionStatus) {
 // renewal.
 func forceExpire(instances []SSOInstance, invalidateRefresh bool) {
 	for _, inst := range instances {
-		token, err := LoadToken(inst.StartURL)
+		token, err := LoadToken(inst.CacheKey())
 		if err != nil {
 			continue
 		}
@@ -234,7 +234,7 @@ func forceExpire(instances []SSOInstance, invalidateRefresh bool) {
 		if invalidateRefresh {
 			token.RefreshToken = "invalid"
 		}
-		SaveToken(token)
+		SaveToken(inst.CacheKey(), token)
 	}
 }
 

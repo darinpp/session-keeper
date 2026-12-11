@@ -71,11 +71,11 @@ type Monitor struct {
 	connected        func(ctx context.Context) bool
 	notify           func(title, message string)
 	mu               sync.Mutex
-	attempts         map[string]*authAttempt // in-flight sign-in per StartURL, guarded by mu
-	lastRenewAttempt sync.Map                // per-StartURL time.Time of last failed refresh
-	autoAuthGivenUp  sync.Map                // per-StartURL: true once an automatic re-auth has been tried this expiry
+	attempts         map[string]*authAttempt // in-flight sign-in per instance key, guarded by mu
+	lastRenewAttempt sync.Map                // per instance key: time.Time of last failed refresh
+	autoAuthGivenUp  sync.Map                // per instance key: true once an automatic re-auth has been tried this expiry
 	autoSignInOff    atomic.Bool             // true when expired sessions wait for Login instead of a background sign-in
-	deadRefresh      sync.Map                // per-StartURL: refresh token string AWS rejected with invalid_grant
+	deadRefresh      sync.Map                // per instance key: refresh token string AWS rejected with invalid_grant
 	wg               sync.WaitGroup          // tracks in-flight auth attempts for graceful shutdown
 }
 
@@ -150,12 +150,12 @@ func (m *Monitor) authenticateWithRetry(ctx context.Context, inst SSOInstance, b
 		if !isNetworkError(err) {
 			return nil, err
 		}
-		log.Printf("network error for %s, waiting for connectivity...", inst.StartURL)
+		log.Printf("network error for %s, waiting for connectivity...", inst.CacheKey())
 		m.send(SessionStatus{State: StateOffline, Instance: inst})
 		if !waitForConnectivity(ctx) {
 			return nil, ctx.Err()
 		}
-		log.Printf("connectivity restored, retrying auth for %s", inst.StartURL)
+		log.Printf("connectivity restored, retrying auth for %s", inst.CacheKey())
 		m.send(SessionStatus{State: StateRenewing, Instance: inst})
 	}
 }
@@ -165,13 +165,14 @@ func (m *Monitor) authenticateWithRetry(ctx context.Context, inst SSOInstance, b
 // is skipped if one is already in flight for that instance; a visible one
 // cancels whatever is in flight and replaces it.
 func (m *Monitor) TriggerAuth(ctx context.Context, inst SSOInstance, background bool) {
-	a, prev := m.beginAttempt(ctx, inst.StartURL, background)
+	key := inst.CacheKey()
+	a, prev := m.beginAttempt(ctx, key, background)
 	if a == nil {
 		return
 	}
 	m.wg.Add(1)
 	defer m.wg.Done()
-	defer m.endAttempt(inst.StartURL, a)
+	defer m.endAttempt(key, a)
 
 	if prev != nil {
 		<-prev.done
@@ -187,8 +188,8 @@ func (m *Monitor) TriggerAuth(ctx context.Context, inst SSOInstance, background 
 
 	token, err := m.authenticateWithRetry(a.ctx, inst, background)
 	if err != nil {
-		log.Printf("authentication failed for %s: %v", inst.StartURL, err)
-		if m.isCurrentAttempt(inst.StartURL, a) {
+		log.Printf("authentication failed for %s: %v", key, err)
+		if m.isCurrentAttempt(key, a) {
 			m.send(SessionStatus{State: StateExpired, Instance: inst})
 			if background && a.ctx.Err() == nil {
 				m.notify(AppName, loginNeededMessage)
@@ -197,7 +198,7 @@ func (m *Monitor) TriggerAuth(ctx context.Context, inst SSOInstance, background 
 		return
 	}
 
-	m.autoAuthGivenUp.Delete(inst.StartURL)
+	m.autoAuthGivenUp.Delete(key)
 	m.sendStatus(token, inst)
 }
 
@@ -207,54 +208,54 @@ func (m *Monitor) awaitConnectivity(ctx context.Context, inst SSOInstance) bool 
 	if m.connected(ctx) {
 		return true
 	}
-	log.Printf("offline, waiting for connectivity before signing in to %s", inst.StartURL)
+	log.Printf("offline, waiting for connectivity before signing in to %s", inst.CacheKey())
 	m.send(SessionStatus{State: StateOffline, Instance: inst})
 	return waitForConnectivity(ctx)
 }
 
-// beginAttempt registers a new sign-in for startURL and returns it along with
+// beginAttempt registers a new sign-in for key and returns it along with
 // the attempt it superseded, if any; it returns a nil attempt when background
 // and one is already in flight.
 func (m *Monitor) beginAttempt(ctx context.Context,
-	startURL string, background bool,
+	key string, background bool,
 ) (a, prev *authAttempt) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	prev = m.attempts[startURL]
+	prev = m.attempts[key]
 	if prev != nil {
 		if background {
 			return nil, nil
 		}
-		log.Printf("cancelling in-flight sign-in for %s in favour of a manual one", startURL)
+		log.Printf("cancelling in-flight sign-in for %s in favour of a manual one", key)
 		prev.cancel()
 	}
 	attemptCtx, cancel := context.WithCancel(ctx)
 	a = &authAttempt{ctx: attemptCtx, cancel: cancel, done: make(chan struct{})}
-	m.attempts[startURL] = a
+	m.attempts[key] = a
 	return a, prev
 }
 
 // endAttempt marks a finished and unregisters it unless it was superseded.
-func (m *Monitor) endAttempt(startURL string, a *authAttempt) {
+func (m *Monitor) endAttempt(key string, a *authAttempt) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	a.cancel()
 	close(a.done)
-	if m.attempts[startURL] == a {
-		delete(m.attempts, startURL)
+	if m.attempts[key] == a {
+		delete(m.attempts, key)
 	}
 }
 
-func (m *Monitor) isCurrentAttempt(startURL string, a *authAttempt) bool {
+func (m *Monitor) isCurrentAttempt(key string, a *authAttempt) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.attempts[startURL] == a
+	return m.attempts[key] == a
 }
 
-func (m *Monitor) authInFlight(startURL string) bool {
+func (m *Monitor) authInFlight(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, ok := m.attempts[startURL]
+	_, ok := m.attempts[key]
 	return ok
 }
 
@@ -295,17 +296,18 @@ func refreshWithTimeout(ctx context.Context, inst SSOInstance, token *SSOToken) 
 
 func (m *Monitor) checkAll(ctx context.Context) {
 	for _, inst := range m.instances {
-		if m.authInFlight(inst.StartURL) {
+		key := inst.CacheKey()
+		if m.authInFlight(key) {
 			continue
 		}
 
-		token, err := LoadToken(inst.StartURL)
+		token, err := LoadToken(key)
 		if err != nil || token.IsExpired() {
 			if token != nil && m.tryRefresh(ctx, inst, token) {
 				continue
 			}
-			if m.shouldAutoAuth(inst.StartURL) {
-				m.autoAuthGivenUp.Store(inst.StartURL, true)
+			if m.shouldAutoAuth(key) {
+				m.autoAuthGivenUp.Store(key, true)
 				if !m.autoSignInOff.Load() {
 					go m.TriggerAuth(ctx, inst, true)
 					continue
@@ -316,7 +318,7 @@ func (m *Monitor) checkAll(ctx context.Context) {
 			continue
 		}
 
-		if m.shouldRenew(inst.StartURL, token) && m.tryRefresh(ctx, inst, token) {
+		if m.shouldRenew(key, token) && m.tryRefresh(ctx, inst, token) {
 			continue
 		}
 		m.sendStatus(token, inst)
@@ -326,17 +328,18 @@ func (m *Monitor) checkAll(ctx context.Context) {
 // tryRefresh renews token via its refresh token, if it has a usable one, and
 // reports whether that succeeded.
 func (m *Monitor) tryRefresh(ctx context.Context, inst SSOInstance, token *SSOToken) bool {
-	if !m.refreshable(inst.StartURL, token) {
+	key := inst.CacheKey()
+	if !m.refreshable(key, token) {
 		return false
 	}
 	refreshed, err := refreshWithTimeout(ctx, inst, token)
 	if err != nil {
-		log.Printf("refresh failed for %s: %v", inst.StartURL, err)
-		m.lastRenewAttempt.Store(inst.StartURL, time.Now())
-		m.noteRefreshFailure(inst.StartURL, token, err)
+		log.Printf("refresh failed for %s: %v", key, err)
+		m.lastRenewAttempt.Store(key, time.Now())
+		m.noteRefreshFailure(key, token, err)
 		return false
 	}
-	m.lastRenewAttempt.Delete(inst.StartURL)
+	m.lastRenewAttempt.Delete(key)
 	m.sendStatus(refreshed, inst)
 	return true
 }
@@ -347,7 +350,7 @@ func (m *Monitor) tryRefresh(ctx context.Context, inst SSOInstance, token *SSOTo
 // TTL under minDisplayTTL is never due: it means the underlying session is
 // already at its ceiling, so a refresh can only return the same remainder —
 // it's left to expire and be re-authenticated instead.
-func (m *Monitor) shouldRenew(startURL string, token *SSOToken) bool {
+func (m *Monitor) shouldRenew(key string, token *SSOToken) bool {
 	received, exp, ok := token.times()
 	if !ok {
 		return false
@@ -359,7 +362,7 @@ func (m *Monitor) shouldRenew(startURL string, token *SSOToken) bool {
 	if time.Now().Before(received.Add(span * 2 / 3)) {
 		return false
 	}
-	lastAttempt, _ := m.lastRenewAttempt.Load(startURL)
+	lastAttempt, _ := m.lastRenewAttempt.Load(key)
 	last, _ := lastAttempt.(time.Time)
 	return time.Since(last) >= span/4
 }
@@ -367,27 +370,27 @@ func (m *Monitor) shouldRenew(startURL string, token *SSOToken) bool {
 // refreshable reports whether token has a refresh token worth trying — one
 // that AWS hasn't already rejected as invalid_grant. A new sign-in brings a
 // different refresh token, so it's tried again automatically.
-func (m *Monitor) refreshable(startURL string, token *SSOToken) bool {
+func (m *Monitor) refreshable(key string, token *SSOToken) bool {
 	if token.RefreshToken == "" {
 		return false
 	}
-	dead, _ := m.deadRefresh.Load(startURL)
+	dead, _ := m.deadRefresh.Load(key)
 	return dead != token.RefreshToken
 }
 
 // noteRefreshFailure remembers token's refresh token as dead if AWS rejected
 // it with invalid_grant; other failures (e.g. network) leave it retryable.
-func (m *Monitor) noteRefreshFailure(startURL string, token *SSOToken, err error) {
+func (m *Monitor) noteRefreshFailure(key string, token *SSOToken, err error) {
 	if _, ok := errors.AsType[*types.InvalidGrantException](err); ok {
-		m.deadRefresh.Store(startURL, token.RefreshToken)
+		m.deadRefresh.Store(key, token.RefreshToken)
 	}
 }
 
 // shouldAutoAuth reports whether an expired token is still worth an automatic
 // re-authentication attempt: it's tried at most once per expiry, then left
 // alone until a TriggerAuth success or ResetAutoAuth.
-func (m *Monitor) shouldAutoAuth(startURL string) bool {
-	_, gaveUp := m.autoAuthGivenUp.Load(startURL)
+func (m *Monitor) shouldAutoAuth(key string) bool {
+	_, gaveUp := m.autoAuthGivenUp.Load(key)
 	return !gaveUp
 }
 
@@ -404,9 +407,9 @@ func (m *Monitor) SetAutoSignIn(enabled bool) {
 // ResetAutoAuth allows one more automatic re-authentication attempt for every
 // instance whose previous attempt failed.
 func (m *Monitor) ResetAutoAuth() {
-	m.autoAuthGivenUp.Range(func(startURL, _ any) bool {
-		log.Printf("re-enabling automatic sign-in for %s", startURL)
-		m.autoAuthGivenUp.Delete(startURL)
+	m.autoAuthGivenUp.Range(func(key, _ any) bool {
+		log.Printf("re-enabling automatic sign-in for %s", key)
+		m.autoAuthGivenUp.Delete(key)
 		return true
 	})
 }

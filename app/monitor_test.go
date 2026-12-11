@@ -67,7 +67,7 @@ func TestTriggerAuth_SupersededAttemptKeepsSlot(t *testing.T) {
 	go mon.TriggerAuth(ctx, inst, false)
 	<-calls
 
-	require.True(t, mon.authInFlight(inst.StartURL))
+	require.True(t, mon.authInFlight(inst.CacheKey()))
 }
 
 // recordNotify stubs Monitor.notify, counting the notifications shown.
@@ -149,7 +149,7 @@ func TestTriggerAuth_BackgroundWaitsForConnectivity(t *testing.T) {
 func TestCheckAll_ExpiredTokenShowsRenewingWhileAutoAuthRuns(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	inst := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1"}
-	require.NoError(t, SaveToken(&SSOToken{
+	require.NoError(t, SaveToken(inst.CacheKey(), &SSOToken{
 		StartURL:  inst.StartURL,
 		Region:    inst.Region,
 		ExpiresAt: time.Now().UTC().Add(-time.Minute).Format(timeFormat),
@@ -173,7 +173,7 @@ func TestCheckAll_ExpiredTokenShowsRenewingWhileAutoAuthRuns(t *testing.T) {
 func expiredSessionMonitor(t *testing.T, signIns chan<- bool, notified *int) *Monitor {
 	t.Setenv("HOME", t.TempDir())
 	inst := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1"}
-	require.NoError(t, SaveToken(&SSOToken{
+	require.NoError(t, SaveToken(inst.CacheKey(), &SSOToken{
 		StartURL:  inst.StartURL,
 		Region:    inst.Region,
 		ExpiresAt: time.Now().UTC().Add(-time.Minute).Format(timeFormat),

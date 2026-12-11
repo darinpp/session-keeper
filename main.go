@@ -101,7 +101,7 @@ func testAuth() {
 	inst := instances[0]
 	fmt.Printf("\nTesting auth for: %s\n", inst.StartURL)
 
-	if token, err := app.LoadToken(inst.StartURL); err == nil {
+	if token, err := app.LoadToken(inst.CacheKey()); err == nil {
 		if token.IsExpired() {
 			fmt.Printf("Existing token is EXPIRED (was valid until %s)\n", token.ExpiresAt)
 		} else {
@@ -126,5 +126,5 @@ func testAuth() {
 	fmt.Printf("  Expires at:   %s\n", token.ExpiresAt)
 	fmt.Printf("  Remaining:    %s\n", token.TimeRemaining().Round(time.Second))
 	fmt.Printf("  Has refresh:  %v\n", token.RefreshToken != "")
-	fmt.Printf("  Saved to:     %s\n", app.TokenCacheFile(inst.StartURL))
+	fmt.Printf("  Saved to:     %s\n", app.TokenCacheFile(inst.CacheKey()))
 }

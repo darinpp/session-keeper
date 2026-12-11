@@ -112,9 +112,9 @@ func LogFile() string {
 	return filepath.Join(homeDir(), "Library", "Logs", ExecName+".log")
 }
 
-// TokenCacheFile returns the path for a given start URL's token cache.
-func TokenCacheFile(startURL string) string {
-	h := sha1.Sum([]byte(startURL))
+// TokenCacheFile returns the path of the token cache file named after key.
+func TokenCacheFile(key string) string {
+	h := sha1.Sum([]byte(key))
 	return filepath.Join(CacheDir(), fmt.Sprintf("%x.json", h))
 }
 
@@ -123,9 +123,9 @@ func ClientCacheFile(region string) string {
 	return filepath.Join(CacheDir(), fmt.Sprintf("%s-pkce-%s.json", ExecName, region))
 }
 
-// LoadToken reads the cached SSO token for a start URL.
-func LoadToken(startURL string) (*SSOToken, error) {
-	data, err := os.ReadFile(TokenCacheFile(startURL))
+// LoadToken reads the cached SSO token for key.
+func LoadToken(key string) (*SSOToken, error) {
+	data, err := os.ReadFile(TokenCacheFile(key))
 	if err != nil {
 		return nil, err
 	}
@@ -137,8 +137,8 @@ func LoadToken(startURL string) (*SSOToken, error) {
 }
 
 // SaveToken writes the SSO token to the cache atomically.
-func SaveToken(token *SSOToken) error {
-	return atomicWriteJSON(TokenCacheFile(token.StartURL), token)
+func SaveToken(key string, token *SSOToken) error {
+	return atomicWriteJSON(TokenCacheFile(key), token)
 }
 
 // LoadClientRegistration reads the cached client registration.

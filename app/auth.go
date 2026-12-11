@@ -71,7 +71,7 @@ func saveTokenResponse(inst SSOInstance,
 	if resp.RefreshToken != nil {
 		token.RefreshToken = *resp.RefreshToken
 	}
-	if err := SaveToken(token); err != nil {
+	if err := SaveToken(inst.CacheKey(), token); err != nil {
 		return nil, fmt.Errorf("save token: %w", err)
 	}
 	return token, nil
@@ -260,7 +260,7 @@ func RefreshToken(ctx context.Context, inst SSOInstance, token *SSOToken) (*SSOT
 		return nil, fmt.Errorf("refresh token: %w", err)
 	}
 	log.Printf("Token refreshed via refresh_token for %s (had %s remaining, expires in %s)",
-		inst.StartURL, formatDuration(token.TimeRemaining()), formatDuration(time.Duration(tokenResp.ExpiresIn)*time.Second))
+		inst.CacheKey(), formatDuration(token.TimeRemaining()), formatDuration(time.Duration(tokenResp.ExpiresIn)*time.Second))
 	return newToken, nil
 }
 
