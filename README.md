@@ -58,9 +58,6 @@ No. It never touches your everyday Chrome profile. It only starts Chrome on its 
 **What does the app's Chrome profile hold?**
 Only what you sign in to in the **Login** window, normally just the identity provider session. Deleting `~/Library/Application Support/com.darinpp.session-keeper/chrome` signs the app out; the next **Login** starts a fresh profile.
 
-**What about the cookie copies earlier versions made?**
-Earlier versions copied your Chrome cookies into `$TMPDIR/session-keeper-chrome-*`. The app deletes any such copies at startup.
-
 **Does silent renewal get around the identity provider's policies?**
 No. The same sign-in completes without interaction in a visible browser whenever the IdP session is still valid; the headless path only avoids showing a window. If the IdP requires interactive sign-in or MFA, the headless attempt times out after 90 seconds and the app waits for a manual **Login**. Refresh tokens are bounded by the session duration configured in IAM Identity Center.
 

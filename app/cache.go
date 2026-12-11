@@ -138,15 +138,7 @@ func ClientCacheFile(region string) string {
 
 // LoadToken reads the cached SSO token for key.
 func LoadToken(key string) (*SSOToken, error) {
-	data, err := os.ReadFile(TokenCacheFile(key))
-	if err != nil {
-		return nil, err
-	}
-	var token SSOToken
-	if err := json.Unmarshal(data, &token); err != nil {
-		return nil, err
-	}
-	return &token, nil
+	return loadJSON[SSOToken](TokenCacheFile(key))
 }
 
 // SaveToken writes the SSO token to the cache atomically.
@@ -156,15 +148,20 @@ func SaveToken(key string, token *SSOToken) error {
 
 // LoadClientRegistration reads the cached client registration.
 func LoadClientRegistration(region string) (*ClientRegistration, error) {
-	data, err := os.ReadFile(ClientCacheFile(region))
+	return loadJSON[ClientRegistration](ClientCacheFile(region))
+}
+
+// loadJSON decodes the JSON file at path.
+func loadJSON[T any](path string) (*T, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var reg ClientRegistration
-	if err := json.Unmarshal(data, &reg); err != nil {
+	v := new(T)
+	if err := json.Unmarshal(data, v); err != nil {
 		return nil, err
 	}
-	return &reg, nil
+	return v, nil
 }
 
 // SaveClientRegistration writes the client registration to the cache atomically.
@@ -183,25 +180,17 @@ func atomicWriteJSON(dest string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	tmp, err := os.CreateTemp(dir, ".tmp-*") // created with mode 0600
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	// Restrict permissions before any token data is written.
-	if err := tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
-	}
+	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		os.Remove(tmpName)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, dest)
+	return os.Rename(tmp.Name(), dest)
 }

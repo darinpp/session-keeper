@@ -304,15 +304,6 @@ func (m *Monitor) Run(ctx context.Context) {
 	}
 }
 
-// refreshWithTimeout bounds a single RefreshToken attempt so a hung network
-// call can never block checkAll — and therefore Monitor.Run's ticker loop —
-// indefinitely.
-func refreshWithTimeout(ctx context.Context, inst SSOInstance, token *SSOToken) (*SSOToken, error) {
-	ctx, cancel := context.WithTimeout(ctx, networkTimeout)
-	defer cancel()
-	return RefreshToken(ctx, inst, token)
-}
-
 func (m *Monitor) checkAll(ctx context.Context) {
 	for _, inst := range m.instances {
 		key := inst.CacheKey()
@@ -358,7 +349,9 @@ func (m *Monitor) tryRefresh(ctx context.Context, inst SSOInstance, token *SSOTo
 	if !m.refreshable(key, token) {
 		return false
 	}
-	refreshed, err := refreshWithTimeout(ctx, inst, token)
+	refreshCtx, cancel := context.WithTimeout(ctx, networkTimeout)
+	defer cancel()
+	refreshed, err := RefreshToken(refreshCtx, inst, token)
 	if err != nil {
 		log.Printf("refresh failed for %s: %v", key, err)
 		m.lastRenewAttempt.Store(key, time.Now())

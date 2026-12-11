@@ -102,7 +102,6 @@ func onReady() {
 	shutdownCancel = cancel
 	shutdownMon = mon
 
-	removeStaleChromeProfiles()
 	mon.SetAutoSignIn(settings.AutoSignIn)
 	mon.SetSelfRefresh(settings.SelfRefresh)
 	go mon.Run(ctx)

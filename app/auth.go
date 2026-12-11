@@ -414,13 +414,6 @@ func stopChrome(userDataDir string) {
 	}
 }
 
-// removeChromeProfile stops the Chrome using userDataDir and deletes the
-// directory.
-func removeChromeProfile(userDataDir string) {
-	stopChrome(userDataDir)
-	os.RemoveAll(userDataDir)
-}
-
 // waitForExit reports whether every process whose command line contains
 // pattern exited within timeout.
 func waitForExit(pattern string, timeout time.Duration) bool {
@@ -433,14 +426,5 @@ func waitForExit(pattern string, timeout time.Duration) bool {
 			return false
 		}
 		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// removeStaleChromeProfiles deletes the temporary cookie-copy profiles that
-// earlier versions of the app left behind.
-func removeStaleChromeProfiles() {
-	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), ExecName+"-chrome-*"))
-	for _, dir := range dirs {
-		removeChromeProfile(dir)
 	}
 }

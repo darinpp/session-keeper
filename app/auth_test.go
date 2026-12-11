@@ -48,10 +48,10 @@ func TestWithWallClockTimeout_CancelledByParent(t *testing.T) {
 	require.Equal(t, context.Canceled, context.Cause(ctx))
 }
 
-// startFakeChrome runs a process whose command line contains dir and that, like
-// Chrome, recreates dir and writes into it shortly after receiving SIGINT.
+// startFakeChrome runs a process whose command line contains dir and that,
+// like Chrome, takes a moment to exit after receiving SIGINT.
 func startFakeChrome(t *testing.T, dir string) {
-	script := `trap 'sleep 0.3; mkdir -p "$0"; touch "$0/Variations"; exit 0' INT; while :; do sleep 0.1; done`
+	script := `trap 'sleep 0.3; exit 0' INT; while :; do sleep 0.1; done`
 	cmd := exec.Command("sh", "-c", script, dir)
 	require.NoError(t, cmd.Start())
 	go func() { _ = cmd.Wait() }()
@@ -74,16 +74,14 @@ func TestStopChrome_QuitsWithInterrupt(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestRemoveChromeProfile_WaitsForChromeToExit(t *testing.T) {
+func TestStopChrome_WaitsForChromeToExit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ExecName+"-chrome-test")
-	require.NoError(t, os.MkdirAll(dir, 0o700))
 	startFakeChrome(t, dir)
+	time.Sleep(200 * time.Millisecond)
 
-	removeChromeProfile(dir)
-	time.Sleep(time.Second)
+	stopChrome(dir)
 
-	_, err := os.Stat(dir)
-	require.True(t, os.IsNotExist(err))
+	require.Error(t, exec.Command("pgrep", "-f", dir).Run())
 }
 
 func TestOpenBrowser_BackgroundFailsWhenHeadlessSkipped(t *testing.T) {
@@ -133,16 +131,4 @@ func TestClearChromeSessions_RemovesSavedTabsAndKeepsCookies(t *testing.T) {
 	require.True(t, os.IsNotExist(err))
 	_, err = os.Stat(cookies)
 	require.NoError(t, err)
-}
-
-func TestRemoveStaleChromeProfiles(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-	stale := filepath.Join(os.TempDir(), ExecName+"-chrome-123")
-	require.NoError(t, os.MkdirAll(stale, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(stale, "Variations"), nil, 0o600))
-
-	removeStaleChromeProfiles()
-
-	_, err := os.Stat(stale)
-	require.True(t, os.IsNotExist(err))
 }
