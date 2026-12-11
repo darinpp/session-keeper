@@ -79,11 +79,13 @@ type Monitor struct {
 	connected        func(ctx context.Context) bool
 	callAWS          func(ctx context.Context, inst SSOInstance) (string, error)
 	notify           func(title, message string)
+	idle             func() time.Duration
 	mu               sync.Mutex
 	attempts         map[string]*authAttempt // in-flight sign-in per instance key, guarded by mu
 	lastRenewAttempt sync.Map                // per instance key: time.Time of last failed refresh
 	autoAuthGivenUp  sync.Map                // per instance key: true once an automatic re-auth has been tried this expiry
 	autoSignInOff    atomic.Bool             // true when expired sessions wait for Login instead of a background sign-in
+	activitySignIn   atomic.Bool             // true when expired sessions sign in at the next keyboard or mouse input
 	selfRefresh      atomic.Bool             // true when sso-session tokens are refreshed by the app instead of an AWS call
 	lastAWSCall      sync.Map                // per instance key: time.Time of the last AWS call
 	lastAWSFailure   sync.Map                // per instance key: time.Time of the last failed AWS call
@@ -101,6 +103,7 @@ func NewMonitor(instances []SSOInstance) *Monitor {
 		connected:    checkConnectivity,
 		callAWS:      callerIdentity,
 		notify:       notifyUser,
+		idle:         systemIdleTime,
 		attempts:     make(map[string]*authAttempt),
 	}
 }
@@ -317,12 +320,15 @@ func (m *Monitor) checkAll(ctx context.Context) {
 				continue
 			}
 			if m.shouldAutoAuth(key) {
-				m.autoAuthGivenUp.Store(key, true)
-				if !m.autoSignInOff.Load() {
+				if !m.autoSignInOff.Load() || (m.activitySignIn.Load() && m.activeSinceExpiry(token)) {
+					m.autoAuthGivenUp.Store(key, true)
 					go m.TriggerAuth(ctx, inst, true)
 					continue
 				}
-				m.notify(AppName, loginNeededMessage)
+				if !m.activitySignIn.Load() {
+					m.autoAuthGivenUp.Store(key, true)
+					m.notify(AppName, loginNeededMessage)
+				}
 			}
 			m.send(SessionStatus{State: StateExpired, Instance: inst})
 			continue
@@ -475,6 +481,32 @@ func (m *Monitor) SetAutoSignIn(enabled bool) {
 		m.ResetAutoAuth()
 		m.CheckNow()
 	}
+}
+
+// SetActivitySignIn turns on or off signing an expired session in again at
+// the next keyboard or mouse input; turning it on retries any session that is
+// already waiting for Login.
+func (m *Monitor) SetActivitySignIn(enabled bool) {
+	m.activitySignIn.Store(enabled)
+	if enabled {
+		m.ResetAutoAuth()
+		m.CheckNow()
+	}
+}
+
+// activeSinceExpiry reports whether there has been keyboard or mouse input
+// since token expired, or since ever if there is no token.
+func (m *Monitor) activeSinceExpiry(token *SSOToken) bool {
+	var expired time.Time
+	if token != nil {
+		expired, _ = token.ExpiresTime()
+	}
+	idle := m.idle()
+	if idle >= time.Since(expired) {
+		return false
+	}
+	log.Printf("keyboard or mouse input %s ago, after the session expired; signing in", formatDuration(idle))
+	return true
 }
 
 // ResetAutoAuth allows one more automatic re-authentication attempt for every

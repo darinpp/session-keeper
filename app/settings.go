@@ -10,8 +10,39 @@ import (
 // Settings holds user-configurable app preferences, persisted separately
 // from cached tokens/registrations.
 type Settings struct {
-	AutoSignIn  bool `json:"autoSignIn,omitempty"`
-	SelfRefresh bool `json:"selfRefresh,omitempty"`
+	AutoSignIn   bool `json:"autoSignIn,omitempty"`
+	WaitForLogin bool `json:"waitForLogin,omitempty"`
+	SelfRefresh  bool `json:"selfRefresh,omitempty"`
+}
+
+// signInMode is what the app does once a session can no longer be refreshed.
+type signInMode int
+
+const (
+	signInWhenActive signInMode = iota
+	signInAutomatically
+	signInOnLogin
+)
+
+func (m signInMode) String() string {
+	return [...]string{"sign in when active", "sign in automatically", "wait for Login"}[m]
+}
+
+// signInMode returns the configured mode, which is signInWhenActive unless
+// set otherwise.
+func (s Settings) signInMode() signInMode {
+	switch {
+	case s.AutoSignIn:
+		return signInAutomatically
+	case s.WaitForLogin:
+		return signInOnLogin
+	default:
+		return signInWhenActive
+	}
+}
+
+func (s *Settings) setSignInMode(mode signInMode) {
+	s.AutoSignIn, s.WaitForLogin = mode == signInAutomatically, mode == signInOnLogin
 }
 
 func settingsFile() string {

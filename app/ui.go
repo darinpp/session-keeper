@@ -75,9 +75,27 @@ func onReady() {
 		"Expire token and invalidate refresh token")
 	settings := LoadSettings()
 	mSettings := mSession.AddSubMenuItem("Settings", "Session Keeper settings")
-	mAutoSignIn := mSettings.AddSubMenuItemCheckbox("Automatic Browser Sign-in",
-		"When the session ends, sign in again with headless Chrome instead of waiting for Login",
-		settings.AutoSignIn)
+	mSessionEnds := mSettings.AddSubMenuItem("When the Session Ends",
+		"What to do once the session can no longer be refreshed")
+	modeItems := map[signInMode]*systray.MenuItem{}
+	for _, o := range []struct {
+		mode         signInMode
+		title, about string
+	}{
+		{signInOnLogin, "Wait for Login", "Show a notification and wait for Login"},
+		{signInWhenActive, "Sign In When Active", "Sign in again with headless Chrome at your next key press or mouse move"},
+		{signInAutomatically, "Sign In Automatically", "Sign in again with headless Chrome straight away"},
+	} {
+		modeItems[o.mode] = mSessionEnds.AddSubMenuItemCheckbox(o.title, o.about, settings.signInMode() == o.mode)
+	}
+	modeClicks := make(chan signInMode)
+	for mode, item := range modeItems {
+		go func() {
+			for range item.ClickedCh {
+				modeClicks <- mode
+			}
+		}()
+	}
 	mAWSRefresh := mSettings.AddSubMenuItemCheckbox("Refresh Through AWS",
 		"Renew sso-session tokens with an AWS call through the SDK, as the AWS CLI does, instead of refreshing them directly",
 		!settings.SelfRefresh)
@@ -102,7 +120,7 @@ func onReady() {
 	shutdownCancel = cancel
 	shutdownMon = mon
 
-	mon.SetAutoSignIn(settings.AutoSignIn)
+	applySignInMode(mon, settings.signInMode())
 	mon.SetSelfRefresh(settings.SelfRefresh)
 	go mon.Run(ctx)
 	OnScreensWake(mon.ResetAutoAuth)
@@ -158,11 +176,8 @@ func onReady() {
 			case <-mTokenRemove.ClickedCh:
 				skipHeadlessOnce.Store(true)
 				go forceExpire(instances, true)
-			case <-mAutoSignIn.ClickedCh:
-				if on, ok := toggleSetting(mAutoSignIn, "Automatic Browser Sign-in",
-					func(s *Settings, on bool) { s.AutoSignIn = on }); ok {
-					mon.SetAutoSignIn(on)
-				}
+			case mode := <-modeClicks:
+				chooseSignInMode(mode, modeItems, mon)
 			case <-mAWSRefresh.ClickedCh:
 				if on, ok := toggleSetting(mAWSRefresh, "Refresh Through AWS",
 					func(s *Settings, on bool) { s.SelfRefresh = !on }); ok {
@@ -263,6 +278,30 @@ func onOff(on bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// chooseSignInMode saves mode, checks its menu item alone and applies it.
+func chooseSignInMode(mode signInMode, items map[signInMode]*systray.MenuItem, mon *Monitor) {
+	s := LoadSettings()
+	s.setSignInMode(mode)
+	if err := SaveSettings(s); err != nil {
+		log.Printf("save settings: %v", err)
+		return
+	}
+	for m, item := range items {
+		if m == mode {
+			item.Check()
+		} else {
+			item.Uncheck()
+		}
+	}
+	applySignInMode(mon, mode)
+	log.Printf("When the Session Ends set to %s from the menu", mode)
+}
+
+func applySignInMode(mon *Monitor, mode signInMode) {
+	mon.SetAutoSignIn(mode == signInAutomatically)
+	mon.SetActivitySignIn(mode == signInWhenActive)
 }
 
 // toggleSetting flips item's checkmark and saves the new state through set,

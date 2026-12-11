@@ -27,8 +27,8 @@ The menu-bar icon is a moon phase showing how much of the current token's lifeti
 - **Login** — re-authenticate now in a Chrome window on the app's own profile, replacing any renewal already in progress; the window closes once you're signed in
 - **Token** — test helpers: **Refresh** (expire the access token, keep the refresh token), **Federation** (expire and invalidate the refresh token, forcing a fresh sign-in), **Remove** (same as Federation, but skips the silent browser method to test the fallback)
 - **Role** — the role and profile the last AWS call ran as (see **Refresh Through AWS**)
+- **Settings** → **When the Session Ends** — what to do once the session can no longer be refreshed: **Wait for Login** (show a notification), **Sign In When Active** (the default: sign in again in the background with headless Chrome at your next key press or mouse move), or **Sign In Automatically** (sign in again in the background straight away)
 - **Settings** → **Refresh Through AWS** — on by default; see [Token refresh](#token-refresh)
-- **Settings** → **Automatic Browser Sign-in** — when the session ends, sign in again in the background with headless Chrome; off by default, so the app waits for **Login** instead
 - **Start at Login** — open automatically when you log in
 - **Open Log** — open the log file
 - **Quit**
@@ -39,7 +39,7 @@ The app keeps one session per `[sso-session]` that a profile uses, in the token 
 
 ## Silent renewal
 
-The app keeps its own Chrome profile in `~/Library/Application Support/com.darinpp.session-keeper/chrome`, separate from your everyday Chrome, so both can run at once. **Login** signs in to the identity provider in a Chrome window on that profile. With **Automatic Browser Sign-in** turned on, when a session later needs to re-authenticate, the app runs headless Chrome on the same profile, so the identity provider's session completes the sign-in without anything becoming visible, and Chrome is closed again afterwards. An automatic attempt waits until the network is reachable. If Chrome can't be launched, the attempt fails immediately and the log says why. If the identity provider wants you to sign in again (e.g. MFA or a passkey), the attempt times out after 90 seconds; the app shows a notification, tries once more the next time the screens wake (e.g. when you open the lid), and otherwise waits for a manual **Login** click. With it off, the default, the app still renews the session with its refresh token, but when the session ends it only shows the notification and waits for **Login**.
+The app keeps its own Chrome profile in `~/Library/Application Support/com.darinpp.session-keeper/chrome`, separate from your everyday Chrome, so both can run at once. **Login** signs in to the identity provider in a Chrome window on that profile. When a session later needs to re-authenticate and **When the Session Ends** is set to sign in, the app runs headless Chrome on the same profile, so the identity provider's session completes the sign-in without anything becoming visible, and Chrome is closed again afterwards. An automatic attempt waits until the network is reachable. If Chrome can't be launched, the attempt fails immediately and the log says why. If the identity provider wants you to sign in again (e.g. MFA or a passkey), the attempt times out after 90 seconds; the app shows a notification, tries once more the next time the screens wake (e.g. when you open the lid), and otherwise waits for a manual **Login** click. With **Sign In When Active**, the default, it does this at the first keyboard or mouse input after the session ends, so a session isn't renewed while you're away; with **Sign In Automatically**, straight away. With **Wait for Login**, the app still renews the session with its refresh token, but when the session ends it only shows the notification and waits for **Login**.
 
 ## Security Q&A
 
@@ -60,6 +60,9 @@ Only what you sign in to in the **Login** window, normally just the identity pro
 
 **Does silent renewal get around the identity provider's policies?**
 No. The same sign-in completes without interaction in a visible browser whenever the IdP session is still valid; the headless path only avoids showing a window. If the IdP requires interactive sign-in or MFA, the headless attempt times out after 90 seconds and the app waits for a manual **Login**. Refresh tokens are bounded by the session duration configured in IAM Identity Center.
+
+**Does the app watch my keyboard or mouse?**
+Only with **When the Session Ends** set to **Sign In When Active**, the default, and only the time since the last input, which macOS reports through `CGEventSourceSecondsSinceLastEventType`. The app never sees which keys or where the pointer is.
 
 **Could a crafted `sso_region` redirect the sign-in elsewhere?**
 No. The AWS SDK rejects an invalid region ("invalid input region") while registering the client, before any browser is opened.

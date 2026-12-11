@@ -234,6 +234,59 @@ func TestSetAutoSignIn_TurningOnStartsBrowserSignIn(t *testing.T) {
 	}
 }
 
+func TestCheckAll_ActivitySignInWaitsWhileAway(t *testing.T) {
+	signIns := make(chan bool, 1)
+	var notified int
+	mon := expiredSessionMonitor(t, signIns, &notified)
+	mon.idle = func() time.Duration { return time.Hour }
+	mon.SetAutoSignIn(false)
+	mon.SetActivitySignIn(true)
+
+	mon.checkAll(context.Background())
+
+	// A sign-in would have been started by now if checkAll had triggered one.
+	select {
+	case <-signIns:
+		require.Fail(t, "background sign-in started while the user was away")
+	case <-time.After(200 * time.Millisecond):
+	}
+	require.Zero(t, notified)
+}
+
+func TestCheckAll_ActivitySignInStartsOnInput(t *testing.T) {
+	signIns := make(chan bool, 1)
+	var notified int
+	mon := expiredSessionMonitor(t, signIns, &notified)
+	mon.idle = func() time.Duration { return time.Second }
+	mon.SetAutoSignIn(false)
+	mon.SetActivitySignIn(true)
+
+	mon.checkAll(context.Background())
+
+	select {
+	case background := <-signIns:
+		require.True(t, background)
+	case <-time.After(2 * time.Second):
+		require.Fail(t, "no background sign-in after input")
+	}
+}
+
+func TestCheckAll_AutomaticSignInIgnoresActivity(t *testing.T) {
+	signIns := make(chan bool, 1)
+	var notified int
+	mon := expiredSessionMonitor(t, signIns, &notified)
+	mon.idle = func() time.Duration { return time.Hour }
+	mon.SetActivitySignIn(true)
+
+	mon.checkAll(context.Background())
+
+	select {
+	case <-signIns:
+	case <-time.After(2 * time.Second):
+		require.Fail(t, "automatic sign-in waited for input")
+	}
+}
+
 // awsRefreshMonitor returns a monitor for one instance whose cached token
 // expires at expiresAt, with an AWS call stub that counts calls and, when
 // succeed is set, writes a fresh token as the SDK would.
