@@ -27,6 +27,19 @@ type SSOToken struct {
 	ExpiresAt    string `json:"expiresAt"`
 	ReceivedAt   string `json:"receivedAt"`
 	RefreshToken string `json:"refreshToken,omitempty"`
+
+	ClientID              string `json:"clientId,omitempty"`
+	ClientSecret          string `json:"clientSecret,omitempty"`
+	RegistrationExpiresAt string `json:"registrationExpiresAt,omitempty"`
+}
+
+// client returns the OIDC client the token was issued to, or nil if the
+// token doesn't record one.
+func (t *SSOToken) client() *ClientRegistration {
+	if t.ClientID == "" || t.ClientSecret == "" {
+		return nil
+	}
+	return &ClientRegistration{ClientID: t.ClientID, ClientSecret: t.ClientSecret, ExpiresAt: t.RegistrationExpiresAt}
 }
 
 func (t *SSOToken) ExpiresTime() (time.Time, error) {

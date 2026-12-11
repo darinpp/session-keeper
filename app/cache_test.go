@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
 	"github.com/stretchr/testify/require"
 )
 
@@ -152,4 +153,26 @@ func TestSaveAndLoadClientRegistration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, reg.ClientID, loaded.ClientID)
 	require.Equal(t, reg.ClientSecret, loaded.ClientSecret)
+}
+
+func TestSaveTokenResponse_RecordsIssuingClient(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	inst := SSOInstance{StartURL: "https://example.awsapps.com/start", Region: "us-east-1", SessionName: "corp"}
+	access, refresh := "access", "refresh"
+	client := &ClientRegistration{ClientID: "id", ClientSecret: "secret", ExpiresAt: "2027-01-01T00:00:00Z"}
+
+	_, err := saveTokenResponse(inst, &ssooidc.CreateTokenOutput{
+		AccessToken: &access, RefreshToken: &refresh, ExpiresIn: 3600,
+	}, client, "")
+	require.NoError(t, err)
+
+	saved, err := LoadToken("corp")
+	require.NoError(t, err)
+	require.Equal(t, client, saved.client())
+}
+
+func TestSSOToken_ClientMissingWithoutSecret(t *testing.T) {
+	token := &SSOToken{ClientID: "id"}
+
+	require.Nil(t, token.client())
 }

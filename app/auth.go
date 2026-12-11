@@ -50,11 +50,11 @@ func newOIDCClient(ctx context.Context, region string) (*ssooidc.Client, error) 
 	return ssooidc.NewFromConfig(cfg), nil
 }
 
-// saveTokenResponse builds the cached token from a CreateToken response and
-// saves it, keeping prevRefresh when the response carries no new refresh
-// token.
+// saveTokenResponse builds the cached token from a CreateToken response for
+// client and saves it, keeping prevRefresh when the response carries no new
+// refresh token.
 func saveTokenResponse(inst SSOInstance,
-	resp *ssooidc.CreateTokenOutput, prevRefresh string,
+	resp *ssooidc.CreateTokenOutput, client *ClientRegistration, prevRefresh string,
 ) (*SSOToken, error) {
 	if resp.ExpiresIn <= 0 {
 		return nil, fmt.Errorf("server returned invalid ExpiresIn: %d", resp.ExpiresIn)
@@ -67,6 +67,10 @@ func saveTokenResponse(inst SSOInstance,
 		ExpiresAt:    now.Add(time.Duration(resp.ExpiresIn) * time.Second).Format(timeFormat),
 		ReceivedAt:   now.Format(timeFormat),
 		RefreshToken: prevRefresh,
+
+		ClientID:              client.ClientID,
+		ClientSecret:          client.ClientSecret,
+		RegistrationExpiresAt: client.ExpiresAt,
 	}
 	if resp.RefreshToken != nil {
 		token.RefreshToken = *resp.RefreshToken
@@ -179,7 +183,7 @@ func Authenticate(ctx context.Context, inst SSOInstance, background bool) (*SSOT
 	if err != nil {
 		return nil, fmt.Errorf("create token: %w", err)
 	}
-	token, err := saveTokenResponse(inst, tokenResp, "")
+	token, err := saveTokenResponse(inst, tokenResp, reg, "")
 	if err != nil {
 		return nil, fmt.Errorf("create token: %w", err)
 	}
@@ -241,9 +245,11 @@ func RefreshToken(ctx context.Context, inst SSOInstance, token *SSOToken) (*SSOT
 		return nil, err
 	}
 
-	reg, err := LoadClientRegistration(inst.Region)
-	if err != nil {
-		return nil, fmt.Errorf("load client registration: %w", err)
+	reg := token.client()
+	if reg == nil {
+		if reg, err = LoadClientRegistration(inst.Region); err != nil {
+			return nil, fmt.Errorf("load client registration: %w", err)
+		}
 	}
 
 	tokenResp, err := client.CreateToken(ctx, &ssooidc.CreateTokenInput{
@@ -255,7 +261,7 @@ func RefreshToken(ctx context.Context, inst SSOInstance, token *SSOToken) (*SSOT
 	if err != nil {
 		return nil, fmt.Errorf("refresh token: %w", err)
 	}
-	newToken, err := saveTokenResponse(inst, tokenResp, token.RefreshToken)
+	newToken, err := saveTokenResponse(inst, tokenResp, reg, token.RefreshToken)
 	if err != nil {
 		return nil, fmt.Errorf("refresh token: %w", err)
 	}
